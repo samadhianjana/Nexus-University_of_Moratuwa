@@ -1,0 +1,38 @@
+"""Typed protocol messages exchanged on the event bus (Contract-Net style)."""
+
+from __future__ import annotations
+
+import time
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class MessageType(str, Enum):
+    DISRUPTION_NOTICE = "DISRUPTION_NOTICE"
+    CALL_FOR_CAPACITY = "CALL_FOR_CAPACITY"
+    AIRLINE_OFFER = "AIRLINE_OFFER"
+    PASSENGER_BID = "PASSENGER_BID"
+    REJECT = "REJECT"
+    PROVISIONAL_MATCH = "PROVISIONAL_MATCH"
+    SEAT_HOLD = "SEAT_HOLD"
+    CONSTRAINT_CHECK = "CONSTRAINT_CHECK"
+    COMMIT = "COMMIT"
+    RELEASE = "RELEASE"
+    # Operational events outside the core negotiation sequence
+    ESCALATION = "ESCALATION"
+    HUMAN_DECISION = "HUMAN_DECISION"
+    AGENT_FAILURE = "AGENT_FAILURE"
+    RUN_STARTED = "RUN_STARTED"
+    RUN_FINISHED = "RUN_FINISHED"
+
+
+class Message(BaseModel):
+    type: MessageType
+    sender: str
+    recipient: str = "*"  # "*" means broadcast
+    payload: dict[str, Any] = Field(default_factory=dict)
+    ts: float = Field(default_factory=time.time)
+    seq: int = 0  # assigned by the bus
+    run_id: str | None = None

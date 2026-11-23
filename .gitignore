@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Secrets
+.env
+
+# Run outputs and local data
+project/runs/
+project/data/raw/*
+!project/data/raw/.gitkeep
+*.sqlite
+*.db
+
+# Frontend
+node_modules/
+project/frontend/dist/
+
+# Office lock files
+.~lock.*#
+~$*
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

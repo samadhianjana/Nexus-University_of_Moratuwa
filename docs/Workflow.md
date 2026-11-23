@@ -1,0 +1,53 @@
+# Workflow
+
+## Process flow of one recovery run
+
+1. **Scenario.** `data/generator.py` builds a deterministic scenario from a seed: a flight network,
+   synthetic passenger groups (PNRs) from the disrupted flight, private airline economics and the
+   interline agreement graph. *(Later: a BTS On-Time slice for one hub replaces the toy network.)*
+2. **Disruption.** The simulator cancels the flight and publishes `DISRUPTION_NOTICE` on the event bus.
+3. **Call for capacity.** The coordinator enumerates candidate itineraries on the flight graph
+   (direct and one-stop, checked against minimum connection times by the airport agent), keeps only
+   carriers covered by an interline agreement, and sends `CALL_FOR_CAPACITY`.
+4. **Offers.** Each airline agent answers from its own private inventory with partial
+   `AIRLINE_OFFER`s (flight, seats, transfer price, hold time, version).
+5. **Bids.** Each passenger agent filters itineraries against its own constraints (deadline,
+   overnight tolerance, refund preference) and sends a ranked `PASSENGER_BID` or a `REJECT`.
+6. **Match and hold.** In priority order, the coordinator ranks each group's options by the objective
+   J(R), sends `PROVISIONAL_MATCH`, and places an atomic expiring `SEAT_HOLD` on every leg. A hold
+   conflict is a seat race and is rejected.
+7. **Verify.** The verifier runs `CONSTRAINT_CHECK`. Any violation releases the hold (`RELEASE`).
+8. **Commit or escalate.** Valid plans are committed (`COMMIT`). Plans above the cost threshold are
+   escalated to the human controller (`ESCALATION`), whose decision is logged (`HUMAN_DECISION`).
+9. **Repeat.** Unresolved groups go into another round, up to the round limit; the rest are stranded.
+10. **Second disruption (optional).** A rebooked flight is cancelled; only affected passengers are
+    released and replanned.
+11. **Metrics and storage.** Metrics are computed from the assignments. The run, its metrics,
+    assignments and approval decisions are saved to the SQLite results database; every protocol
+    message is in the JSONL trace.
+
+## Implementation steps
+
+| Dates | Work |
+|---|---|
+| 21–22 Nov | Problem formulation, data schema and metrics. BTS subset and flight graph. Scenario and PNR generators with deterministic replay. |
+| 23 Nov | FIFO baseline and global optimisation oracle. Agents are not started until the central problem solves reliably. |
+| 24–25 Nov | Airline, passenger and coordinator agents, atomic holds with expiry, interline matrix, connection checks and group constraints. |
+| 26–27 Nov | Single-agent baseline, logging, retries, timeouts and failed-agent handling. Dashboard, second-disruption injection and human override. |
+| 28–29 Nov | Benchmark matrix and ablations, tables and plots from stored results, documentation and demo video, clean-environment test. |
+| 7 Dec (Phase 2) | Innodata features, scalability and functionality, live demonstration. |
+
+## Status
+
+- [x] Boilerplate: package layout, event bus, JSONL trace, atomic holds, verifier, agents, coordinator
+- [x] Synthetic scenario generator (toy network)
+- [x] FIFO baseline
+- [x] FastAPI backend with SSE event stream and approval queue
+- [x] SQLite results database: runs, assignments, approvals, benchmark results (migrations, survives restarts)
+- [x] JavaScript dashboard: scenario controls, live log, approval queue, benchmark page
+- [ ] BTS On-Time / O&D / OurAirports loaders wired into the generator
+- [ ] OR-Tools local optimiser inside airline agents
+- [ ] Global oracle, stale-data central optimiser, single-agent baseline
+- [ ] Group splitting with human approval, accessibility checks, curfews
+- [ ] Delayed messages, seat loss and inventory change during negotiation
+- [ ] Full benchmark matrix, ablations and statistical tests
