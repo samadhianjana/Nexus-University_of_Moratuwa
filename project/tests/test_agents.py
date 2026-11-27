@@ -2,8 +2,10 @@ from flightrescue.agents.airline import AirlineInventoryAgent
 from flightrescue.agents.airport import AirportConnectionAgent
 from flightrescue.agents.passenger import PassengerCoalitionAgent
 from flightrescue.bus import EventBus
+from flightrescue.config import ObjectiveWeights
 from flightrescue.holds import HoldStore
-from flightrescue.models import Flight, Itinerary, PassengerGroup
+from flightrescue.models import Assignment, Flight, Itinerary, PassengerGroup
+from flightrescue.objective import class_fairness, itinerary_cost, plan_objective
 from flightrescue.simulation import RunOptions, Simulation
 
 SCHEDULED = 750  # 12:30
@@ -191,3 +193,31 @@ def test_airport_curfew_is_shared_with_the_verifier():
     m = sim.run()
     assert m["passengers_rebooked"] == 0
     assert m["hard_constraint_violations"] == 0
+
+
+# ---------------------------------------------------------------- objective
+
+
+def test_itinerary_cost_charges_assisted_connections_more():
+    w = ObjectiveWeights()
+    it = _it(["AA4", "AA5"], SCHEDULED + 60)
+    assert itinerary_cost(_group(accessibility=True), it, w) > itinerary_cost(_group(), it, w)
+
+
+def test_class_fairness_gap():
+    groups = {
+        "P1": _group(pnr="P1", size=2, priority_class="elite"),
+        "P2": _group(pnr="P2", size=2, priority_class="standard"),
+        "P3": _group(pnr="P3", size=1, priority_class="standard"),
+    }
+    equal = {p: Assignment(p, "rebooked", delay_minutes=60) for p in groups}
+    f = class_fairness(groups, equal)
+    assert f["delay_gap"] == 0 and f["stranded_gap"] == 0
+    skewed = {"P1": Assignment("P1", "rebooked", delay_minutes=30), "P2": Assignment("P2", "rebooked", delay_minutes=90),
+              "P3": Assignment("P3", "stranded")}
+    f = class_fairness(groups, skewed)
+    assert f["by_class"]["standard"]["stranded_share"] == round(1 / 3, 4)
+    assert f["delay_gap"] == 60.0 and f["stranded_gap"] == round(1 / 3, 4)
+    w = ObjectiveWeights()
+    metrics = {"delay_gini": 0.1}
+    assert plan_objective(metrics, w, groups, skewed) > plan_objective(metrics, w, groups, equal) == plan_objective(metrics, w)
