@@ -5,8 +5,9 @@ import EventFeed from "./components/EventFeed.jsx";
 import MetricsSummary from "./components/MetricsSummary.jsx";
 import ApprovalQueue from "./components/ApprovalQueue.jsx";
 import BenchmarkPage from "./components/BenchmarkPage.jsx";
+import RunHistory from "./components/RunHistory.jsx";
 
-const TABS = ["Live recovery", "Approvals", "Benchmark"];
+const TABS = ["Live recovery", "Approvals", "History", "Benchmark"];
 
 export default function App() {
   const [tab, setTab] = useState(TABS[0]);
@@ -14,6 +15,8 @@ export default function App() {
   const [events, setEvents] = useState([]);
   const [run, setRun] = useState(null);
   const [backendOk, setBackendOk] = useState(null);
+  const [startError, setStartError] = useState(null);
+  const [closeStream, setCloseStream] = useState(null);
 
   useEffect(() => {
     api.health().then(() => setBackendOk(true)).catch(() => setBackendOk(false));
@@ -22,15 +25,33 @@ export default function App() {
   const refreshRun = useCallback(async (id) => setRun(await api.getRun(id)), []);
 
   const startRun = async (options) => {
+    closeStream?.();
+    setStartError(null);
     setEvents([]);
     setRun(null);
-    const { run_id } = await api.startRun(options);
-    setRunId(run_id);
-    api.streamEvents(
-      run_id,
-      (msg) => setEvents((prev) => [...prev, msg]),
-      () => refreshRun(run_id)
-    );
+    try {
+      const { run_id } = await api.startRun(options);
+      setRunId(run_id);
+      setCloseStream(() =>
+        api.streamEvents(
+          run_id,
+          (msg) => setEvents((prev) => [...prev, msg]),
+          () => refreshRun(run_id)
+        )
+      );
+    } catch (e) {
+      setStartError(e.message); // e.g. real flights chosen but the BTS file has not been downloaded
+    }
+  };
+
+  // Open a stored run: its metrics from the database and its message log from the stored trace.
+  const openRun = async (id) => {
+    closeStream?.();
+    setStartError(null);
+    setRunId(id);
+    setRun(await api.getRun(id));
+    setEvents(await api.trace(id).catch(() => []));
+    setTab("Live recovery");
   };
 
   return (
@@ -56,7 +77,7 @@ export default function App() {
       {tab === "Live recovery" && (
         <main className="grid">
           <section className="panel">
-            <ScenarioControls onStart={startRun} />
+            <ScenarioControls onStart={startRun} error={startError} />
             <MetricsSummary run={run} runId={runId} />
           </section>
           <section className="panel">
@@ -68,6 +89,12 @@ export default function App() {
       {tab === "Approvals" && (
         <main className="panel">
           <ApprovalQueue runId={runId} onDecision={() => runId && refreshRun(runId)} />
+        </main>
+      )}
+
+      {tab === "History" && (
+        <main className="panel">
+          <RunHistory onOpen={openRun} />
         </main>
       )}
 

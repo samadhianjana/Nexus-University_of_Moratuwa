@@ -70,3 +70,14 @@ table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 
 .chart { margin-top: 16px; min-height: 360px; }
+
+.modify { display: flex; gap: 4px; margin-top: 6px; }
+.modify input { flex: 1; min-width: 150px; padding: 4px; }
+.actions a { font-size: 13px; margin: 0 4px; }
+.feed-head input { padding: 4px; margin-right: 8px; max-width: 200px; }
+.controls details { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.controls summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.controls details > label { margin-top: 8px; }
+.scenario-pick { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.sig { color: var(--good); font-weight: 600; }
