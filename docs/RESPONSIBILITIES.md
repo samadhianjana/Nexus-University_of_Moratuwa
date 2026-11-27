@@ -63,22 +63,20 @@ only files that bring other members' modules together.
 | `flightrescue/simulation.py` | Done | Wires one run together: multiple cancellations, seat loss, failed agents, message loss and delay. |
 | `flightrescue/agents/base.py` | Contract | Agent interface the coordinator calls. |
 | `flightrescue/agents/__init__.py` | Done | Package exports. |
-| `flightrescue/agents/coordinator.py` | Extend | Rounds, matching, holds, escalation, replanning, timeouts, retries, failed agents. Left: configurable passenger priority, "economy" interline limits (both marked TODO in the file), and timeouts and retries for passenger agents. |
-| `flightrescue/api/app.py` | Extend | REST and Server-Sent Events endpoints, including scenario options and controller "modify". Left: `GET /api/runs/{id}/trace` (download the JSONL message trace). |
+| `flightrescue/agents/coordinator.py` | Done | Rounds, matching, holds, escalation, replanning, timeouts, retries, failed agents. Also: configurable passenger priority, "economy" interline volume and price caps (off by default), and timeouts and retries for passenger agents. |
+| `flightrescue/api/app.py` | Done | REST and Server-Sent Events endpoints, including scenario options and controller "modify". Also `GET /api/runs/{id}/trace` (download the JSONL message trace). |
 | `tests/conftest.py` | Done | Test setup (throwaway database). |
-| `tests/test_holds.py`, `tests/test_db.py`, `tests/test_api.py`, `tests/test_simulation.py` | Done | Tests for the files above, including failure and replanning cases. Add tests for the two coordinator items left. |
-| `README.md` (repo root) | Extend | Setup and run instructions. Add the new run options. |
+| `tests/test_holds.py`, `tests/test_db.py`, `tests/test_api.py`, `tests/test_simulation.py` | Done | Tests for the files above, including failure and replanning cases. Includes priority, economy caps, passenger failures, trace download and the CLI (`tests/test_cli.py`). |
+| `README.md` (repo root) | Done | Setup and run instructions. Add the new run options. |
 | `docs/Workflow.md` | Done | Process flow and status checklist. |
 | `.gitignore` (repo root) | Done | Keep secrets, data and build output out of git. |
-| `.github/workflows/tests.yml` | New | CI that runs `pytest` on every pull request. |
-| `docs/PROJECT_DETAILS.md` | Extend | Your parts only: API, features, limitations. |
+| `.github/workflows/tests.yml` | Done | CI that runs `pytest` on every pull request. |
+| `docs/PROJECT_DETAILS.md` | Done | Samadhi's parts: API, features, limitations. The other members still add their own sections. |
 
-Everything left for Samadhi can be done in one day, using only files Samadhi owns and without waiting
-for anyone else: the CI workflow, README run options, the API / features / limitations parts of
-`docs/PROJECT_DETAILS.md`, the two coordinator items marked TODO (with tests), and two small additions:
-(1) failed passenger agents, so a passenger agent that stops answering gets the same timeout, retry and
-failure handling as an airline, with tests; (2) a trace download endpoint, `GET /api/runs/{id}/trace`,
-for the report and the demo, with a test.
+Samadhi's own work is finished and tested (CI, README run options, API / features / limitations in
+`docs/PROJECT_DETAILS.md`, configurable priority, economy interline caps, failed passenger agents, trace
+download). What remains for Samadhi is to answer questions and fix backend bugs the others find while
+integrating.
 
 Handed over to Anas because they need everyone's finished work: merging pull requests, integrating
 the other members' branches, the clean-environment test, the final repository check against the
@@ -180,7 +178,7 @@ Submission files have one owner who compiles them; everyone contributes their ow
 | 23 Nov | Freeze contracts (done) | BTS and OurAirports loaders | Read `agents/base.py`, design the airline CP-SAT model | Metrics review, `RunHistory.jsx` |
 | 24–25 Nov | Message delay and loss, seat loss in `holds.py` (done) | Generator on real BTS flights, two-stop routes | Airline CP-SAT optimiser, passenger utility | Scenario matrix in `runner.py` |
 | 26–27 Nov | Timeouts, retries, failed agents, controller "modify" action (done) | Oracle, stale central, single-agent baselines; integrate all branches | Group splitting, accessibility, curfews, policy rules | `stats.py`, `plots.py`, benchmark page with intervals |
-| 28–29 Nov | One-day set: CI workflow, README, `PROJECT_DETAILS.md`, coordinator TODOs, failed passenger agents, trace endpoint, all with tests | Run benchmark seeds, clean-environment test, final repo check | Ablation switches, agent tests | Results tables, demo video |
+| 28–29 Nov | Done: CI workflow, README, `PROJECT_DETAILS.md`, priority and economy caps, failed passenger agents, trace endpoint, all with tests | Run benchmark seeds, clean-environment test, final repo check | Ablation switches, agent tests | Results tables, demo video |
 | 7 Dec | Support the demo (backend questions, fixes) | Lead the Phase 2 live demo, scalability runs | Feature additions | Demo dashboard |
 
 Open question: GitHub usernames for each member, needed for the `.github/CODEOWNERS` file.

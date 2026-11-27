@@ -49,5 +49,10 @@
 - [ ] OR-Tools local optimiser inside airline agents
 - [ ] Global oracle, stale-data central optimiser, single-agent baseline
 - [ ] Group splitting with human approval, accessibility checks, curfews
-- [ ] Delayed messages, seat loss and inventory change during negotiation
+- [x] Delayed and lost messages, timeouts, retries, failed and late-failing airline agents (`bus.py`, `coordinator.py`)
+- [x] Seat loss during negotiation, multiple cancellations (`holds.py`, `simulation.py`)
+- [x] Controller "modify plan" action (`human.py`, `coordinator.py`, `/api/runs/{id}/approvals/{id}/modify`)
+- [x] Verifier: airport curfews and extra connection time for accessibility groups
+- [x] CI runs `pytest` on every pull request; failed passenger agents, configurable priority, economy interline caps, trace download
+- [ ] Integrate Anas, Randeepa and Ifadha branches; clean-environment test
 - [ ] Full benchmark matrix, ablations and statistical tests

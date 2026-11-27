@@ -17,7 +17,18 @@
 - Atomic seat holds with expiry (default 45 s), so two groups cannot claim the same last seats.
 - Interline agreement graph (full, economy only, none). Fictional, generated for the simulation.
 - Jurisdiction policy module (EU261, US DOT action sets) giving recommendations, not legal rulings.
-- Replanning after a second disruption that touches only affected passengers.
+- Replanning after a second disruption that touches only affected passengers, and after several
+  cancellations in one run.
+- Unreliable network and failures: lost and delayed messages, timeouts, retries, and airline or
+  passenger agents that stop answering (from the start or mid-negotiation). A failed agent is declared
+  after its retries and only probed once per round afterwards. Everything is seeded and repeatable.
+- Inventory changes during negotiation: a flight can lose seats after round 1; the most recent holds are
+  released and those passengers are replanned.
+- Human controller can approve, reject or modify an escalated plan; a modified plan goes through the same
+  hold and constraint checks.
+- Verifier rules: seats, connection times, interline permission, deadlines, airport curfews and extra
+  connection time for passengers needing assistance.
+- Configurable seat-priority order and optional volume and price caps for "economy" interline partners.
 - Dashboard: live event stream, objective weight presets, human approval queue, benchmark page.
 
 ## Agents
@@ -54,13 +65,15 @@ Objective: J(R) = λ1·N_stranded + λ2·ΣDelay + λ3·Cost + λ4·FairnessPena
 |---|---|---|
 | GET | `/api/health` | Health check |
 | GET | `/api/weights/presets` | Objective weight presets |
-| POST | `/api/runs` | Start a run (seed, passengers, high load, second disruption, failed airline, weights) |
+| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, seat loss, failed airline or passengers, message loss and delay, priority, economy caps, weights) |
 | GET | `/api/runs` | Run history (from the database) |
 | GET | `/api/runs/{id}` | Status, metrics and assignments (live, or from the database) |
 | DELETE | `/api/runs/{id}` | Delete a stored run |
 | GET | `/api/runs/{id}/events` | Server-Sent Events stream of protocol messages |
 | GET | `/api/runs/{id}/approvals` | Human approval queue |
 | POST | `/api/runs/{id}/approvals/{approval_id}` | Approve or reject |
+| POST | `/api/runs/{id}/approvals/{approval_id}/modify` | Replace the proposed plan with the controller's own flights (checked and committed, or refused with the reason) |
+| GET | `/api/runs/{id}/trace` | Download the run's full message log as JSON Lines |
 | GET | `/api/benchmark` | Quick benchmark over a few seeds (stored) |
 | GET | `/api/benchmark/latest` | Most recent stored benchmark |
 
@@ -76,7 +89,7 @@ All third-party resources used in the project are listed here, as the submission
 
 **AI models and services:** none in the running system yet. *(List any LLM used for policy interpretation or explanations here.)*
 
-**AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate.
+**AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests.
 
 ## Limitations and ethics
 
@@ -85,5 +98,9 @@ All third-party resources used in the project are listed here, as the submission
 - Priority rules can produce unfair outcomes; priority is configurable and the gap between classes is measured.
 - Only synthetic identifiers are used. No names, contact details, passport numbers or payment data.
 - No credentials are committed; secrets are read from `.env` only.
+- Message delay and loss are simulated (logical time, seeded), not measured on a real network.
+- Economy interline caps and the accessibility connection buffer are simple modelling assumptions, not
+  airline rules. Curfews are enforced only once an airport has one set.
+- A passenger agent that never answers leaves its group stranded; there is no fallback contact channel.
 - Approval decisions need the live seat holds, so they can only be made while the run is in the server
   process that started it. After a restart, stored approvals are read-only.
