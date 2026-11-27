@@ -1,3 +1,4 @@
+from flightrescue.agents.ablation import apply_ablations
 from flightrescue.agents.airline import AirlineInventoryAgent
 from flightrescue.agents.airport import AirportConnectionAgent
 from flightrescue.agents.passenger import PassengerCoalitionAgent
@@ -221,3 +222,17 @@ def test_class_fairness_gap():
     w = ObjectiveWeights()
     metrics = {"delay_gini": 0.1}
     assert plan_objective(metrics, w, groups, skewed) > plan_objective(metrics, w, groups, equal) == plan_objective(metrics, w)
+
+
+# ---------------------------------------------------------------- end to end and ablations
+
+
+def test_runs_stay_safe_with_every_ablation():
+    for negotiation in (True, False):
+        for passenger_agents in (True, False):
+            sim = Simulation(RunOptions(seed=3, passengers=90, write_trace=False))
+            apply_ablations(sim, negotiation=negotiation, passenger_agents=passenger_agents)
+            m = sim.run()
+            assert m["hard_constraint_violations"] == 0
+            assert m["groups_split"] == 0
+            assert m["passengers_total"] == 90
