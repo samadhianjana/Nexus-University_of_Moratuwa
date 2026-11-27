@@ -32,6 +32,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
 
 def cmd_simulate(args: argparse.Namespace) -> None:
+    from flightrescue.config import ProtocolConfig
     from flightrescue.db import get_db
     from flightrescue.simulation import RunOptions, Simulation
 
@@ -41,7 +42,18 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             passengers=args.passengers,
             high_load=args.high_load,
             second_disruption=args.second_disruption,
+            cancellations=args.cancellations,
             failed_airline=args.failed_airline,
+            failed_airline_round=args.failed_airline_round,
+            seat_loss_events=args.seat_loss_events,
+            failed_passenger_fraction=args.failed_passengers,
+            protocol=ProtocolConfig(
+                message_loss_probability=args.message_loss,
+                message_delay_seconds=args.message_delay,
+                priority=args.priority,
+                economy_seat_cap=args.economy_seat_cap,
+                economy_price_cap=args.economy_price_cap,
+            ),
         ),
         db=get_db(),
         source="cli",
@@ -82,7 +94,16 @@ def main() -> None:
     r.add_argument("--passengers", type=int, default=90)
     r.add_argument("--high-load", action="store_true")
     r.add_argument("--second-disruption", action="store_true")
+    r.add_argument("--cancellations", type=int, default=1, help="flights cancelled in total")
     r.add_argument("--failed-airline", default=None)
+    r.add_argument("--failed-airline-round", type=int, default=1, help="round in which that airline goes silent")
+    r.add_argument("--seat-loss-events", type=int, default=0, help="busy flights that lose seats after round 1")
+    r.add_argument("--failed-passengers", type=float, default=0.0, help="share of passenger agents that never answer")
+    r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])
+    r.add_argument("--economy-seat-cap", type=int, default=None, help="max seats on one economy interline partner")
+    r.add_argument("--economy-price-cap", type=float, default=None, help="max transfer price per seat on economy partners")
+    r.add_argument("--message-loss", type=float, default=0.0, help="probability a request to an agent is lost")
+    r.add_argument("--message-delay", type=float, default=0.0, help="mean message latency in seconds")
     r.set_defaults(func=cmd_simulate)
 
     b = sub.add_parser("benchmark", help="run the benchmark harness")

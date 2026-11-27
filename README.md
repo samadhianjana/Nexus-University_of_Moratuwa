@@ -79,6 +79,24 @@ python main.py simulate --failed-airline UA
 python main.py benchmark --seeds 30
 ```
 
+Scenario options for `simulate` (the same options are fields of `POST /api/runs`):
+
+| Flag | Effect |
+|---|---|
+| `--cancellations N` | Cancel N flights in total: the original, then the busiest rebooked flights, replanning after each |
+| `--seat-loss-events N` | After round 1, the N busiest flights lose seats; bumped passengers are replanned |
+| `--failed-airline UA` | That airline's agent stops answering |
+| `--failed-airline-round R` | ...from negotiation round R (default 1, from the start) |
+| `--failed-passengers F` | A share F (0 to 1) of passenger agents never answer |
+| `--message-loss P` | Probability P that a request to an agent is lost (timeout, then retry) |
+| `--message-delay S` | Mean message latency in seconds; replies slower than the 5 s timeout count as timeouts |
+| `--priority ORDER` | Who picks seats first: `default`, `largest_first`, `deadline_first` or `fifo` |
+| `--economy-seat-cap N` / `--economy-price-cap X` | Limit the seats / transfer price per seat on "economy" interline partners (off by default) |
+
+Message delay and loss use logical time and a seeded generator, so a run is repeatable and never sleeps.
+A request is retried twice; an agent that still does not answer is declared failed for that round and
+only probed once in later rounds.
+
 ## Data storage
 
 | What | Where |
@@ -95,6 +113,8 @@ migrated automatically. `project/runs/` is not committed; delete it to start fro
 ```bash
 cd project && pytest
 ```
+
+The same command runs on every pull request through GitHub Actions (`.github/workflows/tests.yml`).
 
 ## Team
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -12,7 +13,7 @@ from .agents import (
     PassengerCoalitionAgent,
     RecoveryExchangeCoordinator,
 )
-from .bus import EventBus
+from .bus import EventBus, NetworkModel
 from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
 from .data.generator import CARRIERS, Scenario, generate_scenario
 from .db import Database
@@ -28,8 +29,13 @@ class RunOptions:
     seed: int = 42
     passengers: int = 90
     high_load: bool = False
-    second_disruption: bool = False
+    second_disruption: bool = False  # same as cancellations=2
+    cancellations: int = 1  # flights cancelled in total: the original, then the busiest rebooked flights
     failed_airline: str | None = None
+    failed_airline_round: int = 1  # negotiation round in which the airline stops answering (1 = from the start)
+    failed_passenger_fraction: float = 0.0  # share of passenger agents that never answer
+    seat_loss_events: int = 0  # busiest flights that lose inventory after round 1
+    seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
@@ -47,7 +53,8 @@ class Simulation:
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
             db.create_run(self.run_id, opts.seed, opts.passengers, options, str(trace) if trace else None, source)
-        self.bus = EventBus(self.run_id, trace)
+        net = NetworkModel(opts.protocol.message_loss_probability, opts.protocol.message_delay_seconds, opts.seed)
+        self.bus = EventBus(self.run_id, trace, net)
         self.holds = HoldStore()
         self.approvals = ApprovalQueue()
 
@@ -60,10 +67,15 @@ class Simulation:
             c: AirlineInventoryAgent(c, self.bus, sc.flights, self.holds, sc.airline_costs[c], opts.protocol.hold_ttl_seconds)
             for c in CARRIERS
         }
-        if opts.failed_airline in self.airlines:
+        if opts.failed_airline in self.airlines and opts.failed_airline_round <= 1:
             self.airlines[opts.failed_airline].failed = True
         self.passengers = {p: PassengerCoalitionAgent(g, self.bus) for p, g in sc.groups.items()}
-        self.verifier = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection)
+        if opts.failed_passenger_fraction > 0:
+            pnrs = sorted(self.passengers)
+            k = round(len(pnrs) * min(1.0, opts.failed_passenger_fraction))
+            for pnr in random.Random(opts.seed + 1).sample(pnrs, k):
+                self.passengers[pnr].failed = True
+        self.verifier = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection, curfews=self.airport.curfews)
         self.coordinator = RecoveryExchangeCoordinator(
             self.bus,
             sc.flights,
@@ -77,6 +89,9 @@ class Simulation:
             opts.protocol,
             original_carrier=sc.flights[sc.disrupted_flight].carrier,
         )
+        self.coordinator.on_round_start = self._round_start
+        self.coordinator.on_round_end = self._round_end
+        self._seat_loss_done = False
 
     # ------------------------------------------------------------------
 
@@ -94,6 +109,42 @@ class Simulation:
             )
         )
         return affected
+
+    def _round_start(self, round_no: int) -> None:
+        o = self.opts
+        if o.failed_airline in self.airlines and o.failed_airline_round > 1 and round_no == o.failed_airline_round:
+            self.airlines[o.failed_airline].failed = True  # goes silent in the middle of the negotiation
+
+    def _round_end(self, round_no: int) -> list[str]:
+        """Inject seat loss once, after the first round, when plans already hold seats."""
+        if round_no != 1 or self._seat_loss_done or self.opts.seat_loss_events <= 0:
+            return []
+        self._seat_loss_done = True
+        bumped: list[str] = []
+        hit: set[str] = set()
+        for _ in range(self.opts.seat_loss_events):
+            load = Counter()
+            for pnr, a in self.coordinator.assignments.items():
+                if a.status in ("rebooked", "pending_approval") and a.itinerary and pnr not in bumped:
+                    for fid in a.itinerary.flight_ids:
+                        if fid not in hit:
+                            load[fid] += self.scenario.groups[pnr].size
+            if not load:
+                break
+            fid, booked = load.most_common(1)[0]
+            hit.add(fid)
+            lost = self.holds.free_seats(fid) + max(1, int(booked * self.opts.seat_loss_fraction))
+            self.scenario.flights[fid].capacity -= lost
+            affected = self.holds.lose_seats(fid, lost)
+            bumped += [p for p in affected if p not in bumped]
+            self.bus.publish(
+                Message(
+                    type=MessageType.SEAT_LOSS,
+                    sender="simulator",
+                    payload={"flight_id": fid, "seats_lost": lost, "affected_pnrs": len(affected)},
+                )
+            )
+        return bumped
 
     def run(self) -> dict:
         self.status = "running"
@@ -131,18 +182,18 @@ class Simulation:
         self.cancel_flight(disrupted.flight_id)
         self.coordinator.recover(list(sc.groups), not_before=disrupted.dep)
 
-        if self.opts.second_disruption:
+        for _ in range(max(self.opts.cancellations, 2 if self.opts.second_disruption else 1) - 1):
             used = Counter(
                 fid
                 for a in self.coordinator.assignments.values()
                 if a.status == "rebooked" and a.itinerary
                 for fid in a.itinerary.flight_ids
             )
-            if used:
-                target = used.most_common(1)[0][0]
-                affected = self.cancel_flight(target)
-                self.coordinator.invalidate(affected)
-                self.coordinator.recover(affected, not_before=disrupted.dep)
+            if not used:
+                break
+            affected = self.cancel_flight(used.most_common(1)[0][0])
+            self.coordinator.invalidate(affected)
+            self.coordinator.recover(affected, not_before=disrupted.dep)
 
         self.metrics = compute_metrics(
             sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)

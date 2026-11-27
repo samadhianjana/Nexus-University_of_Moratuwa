@@ -46,8 +46,17 @@ PRESET_WEIGHTS: dict[str, ObjectiveWeights] = {
 class ProtocolConfig:
     hold_ttl_seconds: float = 45.0
     max_rounds: int = 5
-    message_delay_seconds: float = 0.0  # >0 simulates delayed messages
     human_approval_cost_threshold: float = 2000.0
+    # Simulated network. Latency is logical time, so runs stay fast and reproducible.
+    message_delay_seconds: float = 0.0  # mean one-way latency; each message varies 0.5x to 1.5x
+    message_loss_probability: float = 0.0  # chance a request to an agent is dropped
+    agent_timeout_seconds: float = 5.0  # a reply later than this counts as a timeout
+    max_retries: int = 2  # re-sends after the first attempt before an agent is declared failed
+    # Who picks seats first: default (accessibility, deadline, group size) | largest_first | deadline_first | fifo
+    priority: str = "default"
+    # Limits for "economy" interline partners. None means no limit.
+    economy_seat_cap: int | None = None  # most seats the original carrier may place on one partner
+    economy_price_cap: float | None = None  # highest transfer price per seat a partner may charge
 
 
 @dataclass

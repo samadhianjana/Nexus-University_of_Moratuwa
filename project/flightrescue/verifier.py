@@ -24,11 +24,25 @@ class ConstraintVerifier:
         interline: dict[tuple[str, str], str],
         mct: dict[str, int],
         default_mct: int = 60,
+        curfews: dict[str, tuple[int, int]] | None = None,
+        accessibility_buffer: int = 30,
     ) -> None:
         self.flights = flights
         self.interline = interline
         self.mct = mct
         self.default_mct = default_mct
+        # airport -> (start_min, end_min) of the quiet period. Shared with the airport agent
+        # (pass its dict), so a curfew set there is enforced here. start > end wraps midnight.
+        self.curfews = curfews if curfews is not None else {}
+        self.accessibility_buffer = accessibility_buffer  # extra minutes an assisted transfer needs
+
+    def _in_curfew(self, airport: str, minute: int) -> bool:
+        window = self.curfews.get(airport)
+        if window is None:
+            return False
+        start, end = window
+        t = minute % (24 * 60)
+        return start <= t < end if start <= end else (t >= start or t < end)
 
     def check_itinerary(
         self, group: PassengerGroup, it: Itinerary, original_carrier: str, not_before: int, committed: set[str]
@@ -46,9 +60,20 @@ class ConstraintVerifier:
                 v.append(Violation("interline_permission", f"{original_carrier}->{f.carrier}"))
         if legs[0].dep < not_before:
             v.append(Violation("departed_flight", legs[0].flight_id))
+        for f in legs:
+            if self._in_curfew(f.origin, f.dep):
+                v.append(Violation("airport_curfew", f"{f.flight_id} departs {f.origin} during curfew"))
+            if self._in_curfew(f.dest, f.arr):
+                v.append(Violation("airport_curfew", f"{f.flight_id} arrives {f.dest} during curfew"))
         for a, b in zip(legs, legs[1:]):
-            if b.dep - a.arr < self.mct.get(a.dest, self.default_mct):
+            gap = b.dep - a.arr
+            mct = self.mct.get(a.dest, self.default_mct)
+            if gap < mct:
                 v.append(Violation("min_connection_time", f"{a.flight_id}->{b.flight_id}"))
+            elif group.accessibility and gap < mct + self.accessibility_buffer:
+                v.append(
+                    Violation("accessibility_connection", f"{group.pnr} needs {mct + self.accessibility_buffer} min at {a.dest}")
+                )
         if group.deadline is not None and it.arrival > group.deadline:
             v.append(Violation("deadline", f"{group.pnr} arrives {it.arrival} > {group.deadline}"))
         return v
