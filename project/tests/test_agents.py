@@ -1,4 +1,5 @@
 from flightrescue.agents.airline import AirlineInventoryAgent
+from flightrescue.agents.passenger import PassengerCoalitionAgent
 from flightrescue.bus import EventBus
 from flightrescue.holds import HoldStore
 from flightrescue.models import Flight, Itinerary, PassengerGroup
@@ -84,3 +85,76 @@ def test_negotiation_off_posts_base_price():
     offers = agent.respond_to_call({"AA1": 1000, "AA2": 2})
     assert {o.transfer_price for o in offers} == {200.0}
     assert {o.flight_id: o.seats for o in offers} == {"AA1": holds.free_seats("AA1"), "AA2": 2}
+
+
+# ---------------------------------------------------------------- passenger
+
+
+def test_passenger_rejects_itineraries_past_deadline():
+    agent = PassengerCoalitionAgent(_group(deadline=SCHEDULED + 120), _bus())
+    late, ok = _it(["AA2"], SCHEDULED + 200), _it(["AA1"], SCHEDULED + 60)
+    assert agent.acceptable(late) == (False, "misses hard arrival deadline")
+    assert agent.bid([late, ok]) == [ok]
+    assert agent.bid([late]) == []
+
+
+def test_passenger_rejects_overnight_when_not_ok():
+    agent = PassengerCoalitionAgent(_group(overnight_ok=False), _bus())
+    assert not agent.acceptable(_it(["AA9"], 24 * 60 + 30))[0]
+
+
+def test_passenger_utility_prefers_less_delay_fewer_connections_and_slack():
+    agent = PassengerCoalitionAgent(_group(), _bus())
+    early, late = _it(["AA1"], SCHEDULED + 60), _it(["AA2"], SCHEDULED + 180)
+    direct, one_stop = _it(["AA1"], SCHEDULED + 60), _it(["AA4", "AA5"], SCHEDULED + 60)
+    assert agent.utility(early) > agent.utility(late)
+    assert agent.utility(direct) > agent.utility(one_stop)
+    tight = PassengerCoalitionAgent(_group(deadline=SCHEDULED + 100), _bus())
+    assert tight.utility(_it(["A"], SCHEDULED + 30)) - tight.utility(_it(["B"], SCHEDULED + 90)) > 60  # slack penalty
+
+
+def test_assisted_passenger_needs_time_to_connect():
+    schedule = {
+        "AA4": Flight("AA4", "AA", "ORD", "DEN", 600, 750, 160, 0),
+        "AA5": Flight("AA5", "AA", "DEN", "SFO", 810, 900, 160, 0),  # 60 min gap
+        "AA6": Flight("AA6", "AA", "DEN", "SFO", 870, 960, 160, 0),  # 120 min gap
+    }
+    agent = PassengerCoalitionAgent(_group(accessibility=True), _bus(), schedule=schedule)
+    assert not agent.acceptable(_it(["AA4", "AA5"], 900))[0]
+    assert agent.acceptable(_it(["AA4", "AA6"], 960))[0]
+    assisted = PassengerCoalitionAgent(_group(accessibility=True), _bus())
+    plain = PassengerCoalitionAgent(_group(), _bus())
+    one_stop = _it(["AA4", "AA6"], 960)
+    assert assisted.utility(one_stop) < plain.utility(one_stop)
+
+
+def test_refund_preference_and_passenger_agents_off():
+    agent = PassengerCoalitionAgent(_group(prefers_refund=True, deadline=SCHEDULED + 10), _bus())
+    its = [_it(["AA2"], SCHEDULED + 200), _it(["AA1"], SCHEDULED + 60)]
+    assert agent.bid(its) == []
+    agent.active = False  # ablation: no preferences, ranked by arrival
+    assert [i.flight_ids for i in agent.bid(its)] == [["AA1"], ["AA2"]]
+
+
+# ---------------------------------------------------------------- group splitting
+
+
+def test_group_is_never_split_without_consent():
+    options = [(_it(["AA1"], SCHEDULED + 60), 2), (_it(["AA2"], SCHEDULED + 120), 2)]
+    together = PassengerCoalitionAgent(_group(size=4, keep_together=True), _bus())
+    assert not together.split_consent()
+    assert together.propose_split(options) is None
+    assisted = PassengerCoalitionAgent(_group(size=4, keep_together=False, accessibility=True), _bus())
+    assert assisted.propose_split(options) is None
+
+
+def test_split_proposal_needs_approval_and_covers_everyone():
+    agent = PassengerCoalitionAgent(_group(size=4, keep_together=False), _bus())
+    options = [(_it(["AA2"], SCHEDULED + 120), 3), (_it(["AA1"], SCHEDULED + 60), 2)]
+    p = agent.propose_split(options)
+    assert p["requires_approval"] is True and p["consent"] is True
+    assert sum(part["size"] for part in p["parts"]) == 4
+    assert p["parts"][0]["flight_ids"] == ["AA1"]  # best itinerary first
+    # No split when one itinerary fits the whole group, or when seats do not cover it
+    assert agent.propose_split([(_it(["AA1"], SCHEDULED + 60), 4)]) is None
+    assert agent.propose_split([(_it(["AA1"], SCHEDULED + 60), 1), (_it(["AA2"], SCHEDULED + 90), 1)]) is None
