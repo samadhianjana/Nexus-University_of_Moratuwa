@@ -88,3 +88,21 @@ def test_comparisons_pair_methods_by_seed_and_skip_empty_scenarios():
     first = comp["small_high"][0]
     assert first["a"] == "flightrescue" and first["pairs"] == 4 and 0 <= first["p_value_holm"] <= 1
     assert json.dumps(comp)  # no NaN: it has to be valid JSON for the API
+
+
+def test_matrix_can_run_on_real_flights(tmp_path, monkeypatch):
+    from sample_data import write_bts_csv
+
+    from flightrescue.data import loaders
+
+    names = {s.name for s in runner.scenario_matrix(data_source="bts")}
+    assert "bts_n090_normal" in names and "bts_cancel_2" in names and "n090_normal" not in names
+    assert all(s.data_source == "bts" for s in runner.scenario_matrix(data_source="bts"))
+    assert all(s.data_source == "synthetic" for s in runner.scenario_matrix())
+
+    monkeypatch.setattr(loaders, "PROCESSED_DATA_DIR", tmp_path / "cache")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_PATH", write_bts_csv(tmp_path / "bts.csv"))
+    monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
+    rows = runner.run_matrix([0, 1], [runner.Scenario("bts_n030_normal", 30, data_source="bts")])
+    assert {r["method"] for r in rows} == {"flightrescue", "fifo", "single_agent", "oracle", "stale_central"}
+    assert all(r["hard_constraint_violations"] == 0 and r["passengers_total"] == 30 for r in rows)

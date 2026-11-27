@@ -51,28 +51,32 @@ class Scenario:
     options: dict = field(default_factory=dict)  # extra RunOptions fields (cancellations, seat loss, ...)
     protocol: dict = field(default_factory=dict)  # ProtocolConfig fields (message loss, delay, ...)
     baselines: bool = True  # False: the scenario has events only the federated simulation can replay
+    data_source: str = "synthetic"  # "bts": real flights from the BTS On-Time file (see data/README.md)
 
 
-def size_scenarios(sizes=(30, 90, 250, 500), loads=(False, True)) -> list[Scenario]:
-    return [Scenario(f"n{n:03d}_{'high' if hl else 'normal'}", n, hl) for n in sizes for hl in loads]
+def size_scenarios(sizes=(30, 90, 250, 500), loads=(False, True), data_source: str = "synthetic") -> list[Scenario]:
+    prefix = "bts_" if data_source == "bts" else ""
+    return [Scenario(f"{prefix}n{n:03d}_{'high' if hl else 'normal'}", n, hl, data_source=data_source) for n in sizes for hl in loads]
 
 
-def stress_scenarios(passengers: int = 90) -> list[Scenario]:
-    return [
-        Scenario("cancel_2", passengers, options={"cancellations": 2}, baselines=False),
-        Scenario("cancel_4", passengers, options={"cancellations": 4}, baselines=False),
-        Scenario("seat_loss", passengers, options={"seat_loss_events": 2}, baselines=False),
-        Scenario("msg_loss_20", passengers, protocol={"message_loss_probability": 0.2}, baselines=False),
-        Scenario("msg_delay_3s", passengers, protocol={"message_delay_seconds": 3.0}, baselines=False),
-        Scenario("airline_fails", passengers, options={"failed_airline": "UA"}, baselines=False),
+def stress_scenarios(passengers: int = 90, data_source: str = "synthetic") -> list[Scenario]:
+    prefix = "bts_" if data_source == "bts" else ""
+    stress = [
+        ("cancel_2", {"options": {"cancellations": 2}}),
+        ("cancel_4", {"options": {"cancellations": 4}}),
+        ("seat_loss", {"options": {"seat_loss_events": 2}}),
+        ("msg_loss_20", {"protocol": {"message_loss_probability": 0.2}}),
+        ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
+        ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
     ]
+    return [Scenario(prefix + name, passengers, baselines=False, data_source=data_source, **kw) for name, kw in stress]
 
 
-def scenario_matrix(quick: bool = False) -> list[Scenario]:
-    """The full matrix, or a small one for a fast check."""
+def scenario_matrix(quick: bool = False, data_source: str = "synthetic") -> list[Scenario]:
+    """The full matrix, or a small one for a fast check. `data_source="bts"` runs it on real flights."""
     if quick:
-        return size_scenarios((30, 90), (False, True)) + stress_scenarios(30)[:2]
-    return size_scenarios() + stress_scenarios()
+        return size_scenarios((30, 90), (False, True), data_source) + stress_scenarios(30, data_source)[:2]
+    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source)
 
 
 def run_flightrescue(
@@ -86,6 +90,7 @@ def run_flightrescue(
             seed=seed,
             passengers=sc.passengers,
             high_load=sc.high_load,
+            data_source=sc.data_source,
             write_trace=False,
             protocol=ProtocolConfig(**sc.protocol),
             **sc.options,
@@ -113,7 +118,7 @@ def run_method(method: str, seed: int, sc: Scenario, auto_approve: bool = True) 
         return run_flightrescue(seed, sc.passengers, sc=sc, auto_approve=auto_approve)
     if method in ABLATIONS:
         return run_flightrescue(seed, sc.passengers, ABLATIONS[method], sc, auto_approve)
-    return BASELINES[method](generate_scenario(seed, sc.passengers, sc.high_load))
+    return BASELINES[method](generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source))
 
 
 def run_matrix(

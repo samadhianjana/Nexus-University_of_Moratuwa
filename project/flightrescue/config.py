@@ -13,6 +13,12 @@ load_dotenv()
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 RAW_DATA_DIR = DATA_DIR / "raw"
+PROCESSED_DATA_DIR = DATA_DIR / "processed"  # small slices cut from the raw files; rebuilt on demand
+# Real-data inputs for `data_source="bts"`. A BTS On-Time file (.csv or the monthly .zip), the operating day
+# to use (YYYY-MM-DD; default: the first date in the file) and an optional DB1B Market file.
+BTS_PATH = Path(os.getenv("FLIGHTRESCUE_BTS", RAW_DATA_DIR / "bts_ontime.csv"))
+BTS_DATE = os.getenv("FLIGHTRESCUE_BTS_DATE") or None
+DB1B_PATH = Path(os.getenv("FLIGHTRESCUE_DB1B", RAW_DATA_DIR / "db1b_market.csv"))
 RUNS_DIR = PROJECT_ROOT / "runs"
 
 

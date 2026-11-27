@@ -5,6 +5,8 @@ Usage:
     python main.py simulate --seed 42       # run one scenario in the terminal
     python main.py benchmark --seeds 30     # run the benchmark and store results in runs/
     python main.py benchmark --matrix --ablations --seeds 30   # full scenario matrix with ablations
+    python main.py report                   # tables and figures from the latest benchmark
+    python main.py prepare-data --bts X.zip --date 2024-01-16 --db1b Y.zip   # once, for --data-source bts
     python main.py initdb                   # create or migrate the results database
 """
 
@@ -42,6 +44,7 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             seed=args.seed,
             passengers=args.passengers,
             high_load=args.high_load,
+            data_source=args.data_source,
             second_disruption=args.second_disruption,
             cancellations=args.cancellations,
             failed_airline=args.failed_airline,
@@ -73,13 +76,41 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
     seeds = list(range(args.seeds))
     if args.matrix or args.quick:
         rows = run_matrix(
-            seeds, scenario_matrix(quick=args.quick), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
+            seeds, scenario_matrix(quick=args.quick, data_source=args.data_source), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
         )
         print(json.dumps(summarise_by_scenario(rows), indent=2))
     else:
         rows = run_benchmark(seeds, args.passengers, db=get_db(), auto_approve=not args.no_auto_approve)
         print(json.dumps(summarise(rows), indent=2))
     print(f"full results: runs/benchmark.json and {settings.db_path}")
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    from flightrescue.db import get_db
+    from flightrescue.evaluation.plots import make_report
+
+    rows = get_db().latest_benchmark()
+    if not rows:
+        sys.exit("no stored benchmark: run `python main.py benchmark` first")
+    for path in make_report(rows, args.out):
+        print(path)
+
+
+def cmd_prepare_data(args: argparse.Namespace) -> None:
+    """Cut the small slices the simulator needs out of the big raw files (done once; cached in data/processed/)."""
+    from pathlib import Path
+
+    from flightrescue.config import BTS_DATE, BTS_PATH, DB1B_PATH
+    from flightrescue.data import loaders
+
+    day = loaders.read_bts_day(Path(args.bts) if args.bts else BTS_PATH, args.date or BTS_DATE)
+    print(f"BTS: {len(day)} flights on {day['FlightDate'].iloc[0]}, {day['Origin'].nunique()} airports")
+    db1b = Path(args.db1b) if args.db1b else DB1B_PATH
+    if db1b.exists():
+        d = loaders.load_od_distributions(db1b, args.origin, args.dest)
+        print(f"DB1B {args.origin}-{args.dest}: {d['records']} records, {d['nonstop_share']:.0%} nonstop")
+    else:
+        print(f"DB1B file not found at {db1b}: party sizes and prices stay synthetic")
 
 
 def cmd_initdb(args: argparse.Namespace) -> None:
@@ -103,6 +134,7 @@ def main() -> None:
     r.add_argument("--seed", type=int, default=42)
     r.add_argument("--passengers", type=int, default=90)
     r.add_argument("--high-load", action="store_true")
+    r.add_argument("--data-source", choices=["synthetic", "bts"], default="synthetic", help="bts: real flights (see data/README.md)")
     r.add_argument("--second-disruption", action="store_true")
     r.add_argument("--cancellations", type=int, default=1, help="flights cancelled in total")
     r.add_argument("--failed-airline", default=None)
@@ -119,11 +151,24 @@ def main() -> None:
     b = sub.add_parser("benchmark", help="run the benchmark harness")
     b.add_argument("--seeds", type=int, default=30)
     b.add_argument("--passengers", type=int, default=90)
+    b.add_argument("--data-source", choices=["synthetic", "bts"], default="synthetic", help="bts: run the matrix on real flights")
     b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress scenarios)")
     b.add_argument("--quick", action="store_true", help="a small matrix for a fast check")
     b.add_argument("--no-auto-approve", action="store_true", help="leave escalated plans pending (they count as unrecovered)")
     b.add_argument("--ablations", action="store_true", help="also run the ablation variants")
     b.set_defaults(func=cmd_benchmark)
+
+    t = sub.add_parser("report", help="write tables and figures from the latest stored benchmark")
+    t.add_argument("--out", default="runs/report")
+    t.set_defaults(func=cmd_report)
+
+    pd_ = sub.add_parser("prepare-data", help="cut small slices from the raw BTS files (once)")
+    pd_.add_argument("--bts", default=None, help="BTS On-Time .csv or .zip (default: FLIGHTRESCUE_BTS)")
+    pd_.add_argument("--date", default=None, help="operating day, YYYY-MM-DD (default: FLIGHTRESCUE_BTS_DATE, else the first date)")
+    pd_.add_argument("--db1b", default=None, help="DB1B Market .csv or .zip (default: FLIGHTRESCUE_DB1B)")
+    pd_.add_argument("--origin", default="ORD")
+    pd_.add_argument("--dest", default="SFO")
+    pd_.set_defaults(func=cmd_prepare_data)
 
     d = sub.add_parser("initdb", help="create or migrate the results database")
     d.set_defaults(func=cmd_initdb)

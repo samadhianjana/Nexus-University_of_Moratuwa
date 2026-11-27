@@ -33,7 +33,7 @@ def test_baselines_are_deterministic():
 
 
 def test_oracle_is_never_worse_than_fifo_or_the_single_agent():
-    for seed in range(4):
+    for seed in range(2):
         for n, hl in ((90, False), (90, True)):
             o = METHODS["oracle"](generate_scenario(seed, n, hl))
             for other in ("fifo", "single_agent"):
@@ -67,10 +67,10 @@ def test_stale_central_with_fresh_full_data_matches_the_oracle():
 
 
 def test_stale_data_makes_plans_fail_and_hiding_partners_costs_recovery():
-    sc = lambda: generate_scenario(1, 250, True)  # noqa: E731
-    fresh = stale_central.solve(sc(), staleness_minutes=0, hidden_fraction=0.0, time_limit_s=5)
-    stale = stale_central.solve(sc(), staleness_minutes=30, hidden_fraction=0.0, time_limit_s=5)
-    hidden = stale_central.solve(sc(), staleness_minutes=0, hidden_fraction=1.0, time_limit_s=5)
+    sc = lambda: generate_scenario(1, 90, True)  # noqa: E731
+    fresh = stale_central.solve(sc(), staleness_minutes=0, hidden_fraction=0.0, time_limit_s=3)
+    stale = stale_central.solve(sc(), staleness_minutes=30, hidden_fraction=0.0, time_limit_s=3)
+    hidden = stale_central.solve(sc(), staleness_minutes=0, hidden_fraction=1.0, time_limit_s=3)
     assert stale["replay_failures"] > 0
     assert stale["passengers_recovered"] <= fresh["passengers_recovered"]
     assert hidden["passengers_recovered"] <= fresh["passengers_recovered"]

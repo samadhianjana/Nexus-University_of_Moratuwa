@@ -3,8 +3,11 @@
 Seat inventory, airline economics, interline agreements, accessibility flags and all PNRs
 are generated here from a random seed and are disclosed as simulated.
 
-TODO: replace the toy network with a slice built from BTS data (see loaders.py) and draw
-passenger attributes from distributions learned from the BTS O&D Survey.
+Two sources:
+* synthetic (default): a toy ORD-SFO network, fully made up;
+* bts: one operating day of real BTS On-Time Performance flights for a route (nonstop and one-stop options
+  through the busiest hubs), with party sizes and transfer prices drawn from the BTS O&D Survey when it is
+  available. Seat inventory, loads, passenger attributes and interline agreements are still synthetic.
 """
 
 from __future__ import annotations
@@ -12,7 +15,11 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
+import pandas as pd
+
+from ..config import BTS_DATE, BTS_PATH, DB1B_PATH
 from ..models import Flight, PassengerGroup
+from . import loaders
 
 CARRIERS = ["AA", "UA", "WN"]
 # Interline agreement graph: (from_carrier, to_carrier) -> "full" | "economy" | "none"
@@ -25,6 +32,7 @@ DEFAULT_INTERLINE = {
     ("WN", "UA"): "full",
 }
 MIN_CONNECTION_MINUTES = {"ORD": 50, "DEN": 45, "LAS": 40, "SFO": 60}
+MAX_DETOUR = 1.3  # one-stop routes may be at most this much longer than the nonstop distance
 
 
 @dataclass
@@ -37,13 +45,50 @@ class Scenario:
     min_connection: dict[str, int] = field(default_factory=lambda: dict(MIN_CONNECTION_MINUTES))
     # Private airline economics, keyed by carrier. Only the airline agent reads its own entry.
     airline_costs: dict[str, dict] = field(default_factory=dict)
+    # Where the scenario came from (source, date, route, carriers...). Informational only.
+    meta: dict = field(default_factory=dict)
 
 
 def _flight(fid, carrier, o, d, dep, dur, cap, load, rng) -> Flight:
     return Flight(fid, carrier, o, d, dep, dep + dur, cap, min(cap, int(cap * load + rng.randint(-5, 5))))
 
 
-def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = False) -> Scenario:
+def _make_groups(rng: random.Random, n_passengers: int, disrupted: Flight, size_fn=None) -> dict[str, PassengerGroup]:
+    """Synthetic passenger groups (PNRs) booked on the disrupted flight."""
+    size_fn = size_fn or (lambda: rng.choices([1, 2, 3, 4], weights=[60, 25, 8, 7])[0])
+    groups: dict[str, PassengerGroup] = {}
+    remaining = n_passengers
+    i = 0
+    while remaining > 0:
+        i += 1
+        size = min(remaining, size_fn())
+        if i == 1 and remaining >= 5:
+            size = 5  # the demo family of five
+        remaining -= size
+        groups[f"PNR{i:04d}"] = PassengerGroup(
+            pnr=f"PNR{i:04d}",
+            size=size,
+            origin=disrupted.origin,
+            dest=disrupted.dest,
+            original_flight=disrupted.flight_id,
+            scheduled_arrival=disrupted.arr,
+            deadline=disrupted.arr + rng.choice([180, 360, 600]) if rng.random() < 0.15 else None,
+            accessibility=rng.random() < 0.02,
+            keep_together=size > 1 and rng.random() < 0.8,
+            overnight_ok=rng.random() < 0.6,
+            prefers_refund=rng.random() < 0.05,
+            delay_cost_per_min=round(rng.uniform(0.5, 3.0), 2),
+            priority_class=rng.choices(["standard", "elite"], weights=[85, 15])[0],
+        )
+    return groups
+
+
+def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = False, source: str = "synthetic", **bts) -> Scenario:
+    """Build a scenario. `source="bts"` uses real flights (extra keywords go to `generate_bts_scenario`)."""
+    if source == "bts":
+        return generate_bts_scenario(seed, n_passengers, high_load, **bts)
+    if source != "synthetic":
+        raise ValueError(f"unknown data source {source!r}")
     rng = random.Random(seed)
     load = 0.95 if high_load else 0.82
     flights: list[Flight] = []
@@ -69,31 +114,7 @@ def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = 
                 f2 = _flight(f"{carrier}{300 + n}", carrier, hub, "SFO", f1.arr + rng.randint(55, 120), d2, 160, load, rng)
                 flights += [f1, f2]
 
-    # Synthetic passenger groups from the disrupted flight
-    groups: dict[str, PassengerGroup] = {}
-    remaining = n_passengers
-    i = 0
-    while remaining > 0:
-        i += 1
-        size = min(remaining, rng.choices([1, 2, 3, 4], weights=[60, 25, 8, 7])[0])
-        if i == 1 and remaining >= 5:
-            size = 5  # the demo family of five
-        remaining -= size
-        groups[f"PNR{i:04d}"] = PassengerGroup(
-            pnr=f"PNR{i:04d}",
-            size=size,
-            origin="ORD",
-            dest="SFO",
-            original_flight=disrupted.flight_id,
-            scheduled_arrival=disrupted.arr,
-            deadline=disrupted.arr + rng.choice([180, 360, 600]) if rng.random() < 0.15 else None,
-            accessibility=rng.random() < 0.02,
-            keep_together=size > 1 and rng.random() < 0.8,
-            overnight_ok=rng.random() < 0.6,
-            prefers_refund=rng.random() < 0.05,
-            delay_cost_per_min=round(rng.uniform(0.5, 3.0), 2),
-            priority_class=rng.choices(["standard", "elite"], weights=[85, 15])[0],
-        )
+    groups = _make_groups(rng, n_passengers, disrupted)
 
     airline_costs = {c: {"base_transfer_price": rng.uniform(150, 350), "reserve_seats": rng.randint(0, 4)} for c in CARRIERS}
     return Scenario(
@@ -102,4 +123,119 @@ def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = 
         groups=groups,
         disrupted_flight=disrupted.flight_id,
         airline_costs=airline_costs,
+    )
+
+
+# ---------------------------------------------------------------------------- real BTS flights
+
+
+def _party_sizes(rng: random.Random, dist: dict | None):
+    """A function drawing party sizes from the O&D Survey distribution (capped at 6), or None for the synthetic one."""
+    share = {int(k): v for k, v in (dist or {}).get("party_size_share", {}).items() if int(k) <= 6}
+    if not share:
+        return None
+    sizes = sorted(share)
+    weights = [share[k] for k in sizes]
+    return lambda: rng.choices(sizes, weights=weights)[0]
+
+
+def generate_bts_scenario(
+    seed: int = 42,
+    n_passengers: int = 90,
+    high_load: bool = False,
+    bts_path=None,
+    db1b_path=None,
+    date: str | None = None,
+    origin: str = "ORD",
+    dest: str = "SFO",
+    n_carriers: int = 3,
+    n_hubs: int = 3,
+) -> Scenario:
+    """A scenario on one real operating day of BTS On-Time Performance flights.
+
+    * Network: the nonstop flights origin -> dest, plus one-stop options through the `n_hubs` airports with
+      the most connecting flights, for the `n_carriers` busiest carriers on the route. Times are put on the
+      origin's local timeline using offsets measured from the data.
+    * The disrupted flight is one of the carriers' real morning nonstops, chosen by the seed.
+    * Party sizes come from the DB1B Market sample when it is available, and each carrier's base transfer
+      price is 60% of its median fare on the market (clipped to $100 to $450); otherwise both are synthetic.
+    Seats are not in BTS: capacity follows stage length and the load is synthetic, as in the toy network.
+    """
+    rng = random.Random(seed)
+    day = loaders.read_bts_day(bts_path or BTS_PATH, date or BTS_DATE)
+    flight_date = str(day["FlightDate"].iloc[0])
+    offsets = loaders.timeline_offsets(day, origin)
+    direct = day[(day["Origin"] == origin) & (day["Dest"] == dest)]
+    if direct.empty:
+        raise ValueError(f"no {origin}-{dest} flights on {flight_date}")
+    counts = direct["Reporting_Airline"].value_counts()
+    carriers = sorted(counts.sort_index().sort_values(ascending=False, kind="stable").index[:n_carriers])
+
+    out = day[(day["Origin"] == origin) & day["Reporting_Airline"].isin(carriers) & day["Dest"].isin(offsets)]
+    into = day[(day["Dest"] == dest) & day["Reporting_Airline"].isin(carriers)]
+    legs_out = out["Dest"].value_counts()
+    legs_in = into["Origin"].value_counts()
+    miles_out = out.groupby("Dest")["Distance"].median()
+    miles_in = into.groupby("Origin")["Distance"].median()
+    nonstop_miles = float(direct["Distance"].median())
+    hub_score = {  # only hubs that are a sensible detour (at most 30% longer than flying nonstop)
+        h: min(legs_out[h], legs_in[h])
+        for h in legs_out.index
+        if h in legs_in.index and h not in (origin, dest) and miles_out[h] + miles_in[h] <= MAX_DETOUR * nonstop_miles
+    }
+    hubs = [h for h, _ in sorted(hub_score.items(), key=lambda kv: (-kv[1], kv[0]))[:n_hubs]]
+
+    keep = {(origin, dest)} | {(origin, h) for h in hubs} | {(h, dest) for h in hubs}
+    on_network = pd.MultiIndex.from_frame(day[["Origin", "Dest"]]).isin(list(keep))
+    network = day[day["Reporting_Airline"].isin(carriers) & on_network]
+    flights = loaders.flights_on_timeline(network, offsets, set(carriers))
+
+    morning = [f for f in flights if (f.origin, f.dest) == (origin, dest) and 5 * 60 <= f.dep <= 13 * 60]
+    pool = sorted(morning or [f for f in flights if (f.origin, f.dest) == (origin, dest)], key=lambda f: f.flight_id)
+    disrupted = rng.choice(pool)
+
+    load = 0.95 if high_load else 0.82
+    for f in flights:
+        f.booked = f.capacity if f is disrupted else min(f.capacity, int(f.capacity * load + rng.randint(-5, 5)))
+
+    dist = None
+    try:
+        dist = loaders.load_od_distributions(db1b_path or DB1B_PATH, origin, dest)
+    except FileNotFoundError:
+        pass  # the Survey is optional: party sizes and prices fall back to the synthetic ones
+    groups = _make_groups(rng, n_passengers, disrupted, _party_sizes(rng, dist))
+
+    airline_costs = {}
+    for c in carriers:
+        fare = (dist or {}).get("carriers", {}).get(c, {}).get("median_fare")
+        price = min(450.0, max(100.0, 0.6 * fare)) if fare else rng.uniform(150, 350)
+        airline_costs[c] = {"base_transfer_price": price, "reserve_seats": rng.randint(0, 4)}
+
+    interline: dict[tuple[str, str], str] = {}
+    for i, a in enumerate(carriers):
+        for b in carriers[i + 1 :]:
+            kind = rng.choices(["full", "economy", "none"], weights=[3, 4, 3])[0]
+            interline[(a, b)] = interline[(b, a)] = kind
+    partners = [c for c in carriers if c != disrupted.carrier]
+    if partners and all(interline[(disrupted.carrier, c)] == "none" for c in partners):
+        interline[(disrupted.carrier, partners[0])] = interline[(partners[0], disrupted.carrier)] = "full"
+
+    return Scenario(
+        seed=seed,
+        flights={f.flight_id: f for f in flights},
+        groups=groups,
+        disrupted_flight=disrupted.flight_id,
+        interline=interline,
+        min_connection={a: MIN_CONNECTION_MINUTES.get(a, 50) for a in [origin, dest, *hubs]},
+        airline_costs=airline_costs,
+        meta={
+            "source": "bts",
+            "date": flight_date,
+            "origin": origin,
+            "dest": dest,
+            "carriers": carriers,
+            "hubs": hubs,
+            "flights": len(flights),
+            "party_sizes_from_db1b": bool(dist),
+        },
     )

@@ -39,6 +39,7 @@ class RunRequest(BaseModel):
     passengers: int = 90
     high_load: bool = False
     second_disruption: bool = False
+    data_source: Literal["synthetic", "bts"] = "synthetic"
     cancellations: int = Field(1, ge=1, le=8)
     failed_airline: str | None = None
     failed_airline_round: int = Field(1, ge=1)
@@ -94,29 +95,33 @@ def start_run(req: RunRequest) -> dict:
     weights = PRESET_WEIGHTS.get(req.weights_preset, ObjectiveWeights())
     if req.weights:
         weights = ObjectiveWeights(**{**weights.as_dict(), **req.weights})
-    sim = Simulation(
-        RunOptions(
-            seed=req.seed,
-            passengers=req.passengers,
-            high_load=req.high_load,
-            second_disruption=req.second_disruption,
-            cancellations=req.cancellations,
-            failed_airline=req.failed_airline,
-            failed_airline_round=req.failed_airline_round,
-            seat_loss_events=req.seat_loss_events,
-            failed_passenger_fraction=req.failed_passenger_fraction,
-            weights=weights,
-            protocol=ProtocolConfig(
-                priority=req.priority,
-                economy_seat_cap=req.economy_seat_cap,
-                economy_price_cap=req.economy_price_cap,
-                message_loss_probability=req.message_loss_probability,
-                message_delay_seconds=req.message_delay_seconds,
+    try:
+        sim = Simulation(
+            RunOptions(
+                seed=req.seed,
+                passengers=req.passengers,
+                high_load=req.high_load,
+                data_source=req.data_source,
+                second_disruption=req.second_disruption,
+                cancellations=req.cancellations,
+                failed_airline=req.failed_airline,
+                failed_airline_round=req.failed_airline_round,
+                seat_loss_events=req.seat_loss_events,
+                failed_passenger_fraction=req.failed_passenger_fraction,
+                weights=weights,
+                protocol=ProtocolConfig(
+                    priority=req.priority,
+                    economy_seat_cap=req.economy_seat_cap,
+                    economy_price_cap=req.economy_price_cap,
+                    message_loss_probability=req.message_loss_probability,
+                    message_delay_seconds=req.message_delay_seconds,
+                ),
             ),
-        ),
-        db=get_db(),
-        source="api",
-    )
+            db=get_db(),
+            source="api",
+        )
+    except (FileNotFoundError, ValueError) as exc:  # e.g. real-flight data requested but not downloaded
+        raise HTTPException(400, str(exc)) from exc
     RUNS[sim.run_id] = sim
     threading.Thread(target=sim.run, daemon=True).start()
     return {"run_id": sim.run_id}

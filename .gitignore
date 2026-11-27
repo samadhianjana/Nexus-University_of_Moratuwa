@@ -12,6 +12,7 @@ venv/
 project/runs/
 project/data/raw/*
 !project/data/raw/.gitkeep
+project/data/processed/
 *.sqlite
 *.db
 

@@ -15,7 +15,7 @@ from .agents import (
 )
 from .bus import EventBus, NetworkModel
 from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import CARRIERS, Scenario, generate_scenario
+from .data.generator import Scenario, generate_scenario
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -29,6 +29,7 @@ class RunOptions:
     seed: int = 42
     passengers: int = 90
     high_load: bool = False
+    data_source: str = "synthetic"  # "bts": real BTS flights (see data/README.md)
     second_disruption: bool = False  # same as cancellations=2
     cancellations: int = 1  # flights cancelled in total: the original, then the busiest rebooked flights
     failed_airline: str | None = None
@@ -48,7 +49,7 @@ class Simulation:
         self.status = "created"
         self.metrics: dict = {}
         self.db = db
-        self.scenario: Scenario = generate_scenario(opts.seed, opts.passengers, opts.high_load)
+        self.scenario: Scenario = generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source)
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
@@ -65,7 +66,7 @@ class Simulation:
         self.airport = AirportConnectionAgent(self.bus, sc.min_connection)
         self.airlines = {
             c: AirlineInventoryAgent(c, self.bus, sc.flights, self.holds, sc.airline_costs[c], opts.protocol.hold_ttl_seconds)
-            for c in CARRIERS
+            for c in sc.airline_costs  # the carriers of this scenario
         }
         if opts.failed_airline in self.airlines and opts.failed_airline_round <= 1:
             self.airlines[opts.failed_airline].failed = True
