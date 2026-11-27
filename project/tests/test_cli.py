@@ -72,3 +72,18 @@ def test_prepare_data_without_the_survey_says_so(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(sys, "argv", ["main.py", "prepare-data", "--bts", str(bts), "--date", "2024-01-16", "--db1b", str(tmp_path / "none.csv")])
     cli.main()
     assert "stay synthetic" in capsys.readouterr().out
+
+
+def test_missing_real_data_gives_a_short_error_not_a_traceback(monkeypatch, tmp_path):
+    from flightrescue.data import loaders
+
+    monkeypatch.setattr(loaders, "PROCESSED_DATA_DIR", tmp_path / "empty")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_PATH", tmp_path / "missing.csv")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
+    monkeypatch.setattr(sys, "argv", ["main.py", "simulate", "--data-source", "bts"])
+    try:
+        cli.main()
+    except SystemExit as e:
+        assert "error:" in str(e.code) and "missing.csv" in str(e.code) and "README" in str(e.code)
+    else:
+        raise AssertionError("expected the command to stop")

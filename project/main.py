@@ -176,7 +176,10 @@ def main() -> None:
     args = p.parse_args()
     if args.cmd is None:
         args = p.parse_args(["serve"])
-    args.func(args)
+    try:
+        args.func(args)
+    except (FileNotFoundError, ValueError) as exc:  # e.g. real data requested but not downloaded
+        sys.exit(f"error: {exc}")
 
 
 if __name__ == "__main__":

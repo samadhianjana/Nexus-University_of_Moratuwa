@@ -90,27 +90,30 @@ Baselines take only a `Scenario` and return a metrics dictionary, so they never 
 
 | File | Status | Responsibility |
 |---|---|---|
-| `flightrescue/data/loaders.py` | Stub | Load BTS On-Time Performance (one operating day), BTS O&D Survey (DB1B/DB1C) and OurAirports into pandas tables. |
-| `flightrescue/data/generator.py` | Extend | Build the `Scenario` from a seed: use the BTS flights for one hub instead of the made-up network, then add synthetic seat inventory, passenger groups, airline costs and interline agreements. Keep runs reproducible from the seed. |
+| `flightrescue/data/loaders.py` | Built, needs review | Streams BTS On-Time (one day), the O&D Survey (party sizes, fares) and OurAirports into small cached slices. Time-zone offsets come from the data. |
+| `flightrescue/data/generator.py` | Built, needs review | `generate_bts_scenario`: real flights for ORD-SFO plus one-stop options through sensible hubs, with synthetic seats, groups, airline costs and interline agreements. Same seed, same scenario. The synthetic scenarios are unchanged. Left: other routes and hubs if the team wants them. |
 | `flightrescue/data/__init__.py` | Done | Package exports. |
-| `data/README.md` | Done | Download links and file names for the raw data. Keep up to date. |
+| `data/README.md` | Done | Download links, the `prepare-data` steps, and what is real versus synthetic. Keep up to date. |
 | `data/raw/` | Not committed | Raw CSV files, each member downloads locally. |
-| `flightrescue/graph.py` | Extend | Flight graph (NetworkX) and candidate itineraries. Add two-stop routes and limits for larger networks. |
+| `flightrescue/graph.py` | Extend (not started) | Flight graph (NetworkX) and candidate itineraries. Add two-stop routes and limits for larger networks. |
 | `flightrescue/baselines/__init__.py` | Contract | Baseline interface: `solve(scenario) -> metrics dict`. |
-| `flightrescue/baselines/fifo.py` | Done | First-come, first-served rebooking baseline. |
-| `flightrescue/baselines/oracle.py` | Stub | Global optimiser with full information (OR-Tools CP-SAT or min-cost flow). Upper bound on what any method can achieve. |
-| `flightrescue/baselines/stale_central.py` | Stub | Central optimiser working from inventory that is out of date by a set delay. Shows the cost of stale data. |
-| `flightrescue/baselines/single_agent.py` | Stub | One agent that sees everything and plans alone, without negotiation. |
-| `tests/test_data.py` | New | Loaders parse sample files; the same seed gives the same scenario. |
-| `tests/test_baselines.py` | New | Each baseline returns the metrics keys; the oracle is never worse than FIFO on the same seed. |
+| `flightrescue/baselines/fifo.py` | Done | First-come, first-served rebooking baseline, now on the same rules and prices as the others (`baselines/common.py`). |
+| `flightrescue/baselines/oracle.py` | Built, needs review | Global CP-SAT optimiser with full information, started from a greedy plan. Upper bound on the linear terms of J(R). |
+| `flightrescue/baselines/stale_central.py` | Built, needs review | The oracle's optimiser on a stale, partly hidden snapshot, replayed against the true seats. Its staleness and hidden-share parameters are assumptions: please check them. |
+| `flightrescue/baselines/single_agent.py` | Built, needs review | One planner that sees everything and plans alone, without negotiation. Deterministic, no language model. |
+| `tests/test_data.py` | Done | Loaders parse sample files in the real BTS formats; the same seed gives the same scenario. |
+| `tests/test_baselines.py` | Done | Each baseline returns the metrics keys; the oracle is never worse than FIFO or the single agent on the same seed. |
 
 Also responsible for (handed over from Samadhi): merging pull requests, integrating every member's
 branch into `main` (rebase, resolve conflicts, check that `pytest` passes and a run works end to end),
 the clean-environment test on a fresh clone, the final repository check against the submission
 guidelines, and leading the Phase 2 live demonstration on 7 Dec.
 
-Also responsible for: listing data sources and licences in `docs/PROJECT_DETAILS.md`, and running
-the benchmark seeds on 28 Nov.
+Also responsible for: listing data sources and licences in `docs/PROJECT_DETAILS.md` (the Data section is
+written; check it), and running the benchmark seeds on 28 Nov: `python main.py benchmark --matrix --ablations --seeds 30`.
+
+Samadhi built the data loaders, generator and baselines ahead of time on branch `samadhi/baselines-and-evaluation`
+because they gated the benchmark. They are Anas's to review, change and own from here.
 
 ## Randeepa: agent intelligence and policy
 
@@ -140,24 +143,28 @@ other modules are finished.
 | File | Status | Responsibility |
 |---|---|---|
 | `flightrescue/evaluation/metrics.py` | Contract | Metrics from assignments: recovered %, stranded, delay, cost, fairness (Gini), group splits, constraint violations, messages. Add any new metric the evaluation plan needs. |
-| `flightrescue/evaluation/runner.py` | Extend | Benchmark harness. Add the scenario matrix (30/90/250/500 passengers; 1, 2 and 4 cancellations; seat loss; delayed messages) and the ablations, and call every baseline on the same seeds. |
-| `flightrescue/evaluation/stats.py` | New | Paired bootstrap 95% confidence intervals and permutation tests on per-scenario differences. |
-| `flightrescue/evaluation/plots.py` | New | Tables and figures for the report, generated from stored results in the database. |
+| `flightrescue/evaluation/runner.py` | Built, needs review | Benchmark harness: the scenario matrix (30/90/250/500 passengers; 2 and 4 cancellations; seat loss; lost and delayed messages; a failed airline), the ablations, every baseline on the same seeds, real-flight option, simulated controller. |
+| `flightrescue/evaluation/stats.py` | Built, needs review | Paired bootstrap 95% intervals, paired permutation tests (exact up to 16 seeds) and Holm correction. |
+| `flightrescue/evaluation/plots.py` | Built, needs review | Tables (Markdown, CSV) and figures (PNG) from the stored results: `python main.py report`. |
 | `flightrescue/evaluation/__init__.py` | Done | Package exports. |
 | `frontend/package.json`, `frontend/package-lock.json`, `frontend/vite.config.js`, `frontend/index.html` | Done | Build setup (React + Vite). |
-| `frontend/src/main.jsx`, `frontend/src/App.jsx` | Extend | App shell and tabs. Add a History tab. |
-| `frontend/src/api.js` | Extend | API calls. Add run history, run deletion and the latest stored benchmark. |
+| `frontend/src/main.jsx`, `frontend/src/App.jsx` | Built, needs review | App shell and tabs, including History. |
+| `frontend/src/api.js` | Built, needs review | API calls: run history, deletion, trace, controller modify, latest benchmark. |
 | `frontend/src/styles.css` | Extend | Styling. |
-| `frontend/src/components/ScenarioControls.jsx` | Done | Run settings and weight presets. Add new scenario options as the backend gains them. |
-| `frontend/src/components/EventFeed.jsx` | Extend | Live negotiation log. Add filtering by message type and passenger group. |
+| `frontend/src/components/ScenarioControls.jsx` | Built, needs review | Run settings and weight presets, plus every new scenario option and the data source. |
+| `frontend/src/components/EventFeed.jsx` | Built, needs review | Live negotiation log with filtering by message type and passenger group. Also fixes a crash on `CALL_FOR_CAPACITY` messages. |
 | `frontend/src/components/MetricsSummary.jsx` | Done | Outcome numbers for a run. |
-| `frontend/src/components/ApprovalQueue.jsx` | Done | Controller approves or rejects escalated plans. |
-| `frontend/src/components/BenchmarkPage.jsx` | Extend | Benchmark charts (Plotly.js). Show confidence intervals and every baseline. |
-| `frontend/src/components/RunHistory.jsx` | New | Past runs from the database, open or delete a run. |
-| `tests/test_metrics.py` | New | Metrics on hand-built assignments; the statistics functions give known results on fixed inputs. |
+| `frontend/src/components/ApprovalQueue.jsx` | Built, needs review | Controller approves, rejects or modifies escalated plans. |
+| `frontend/src/components/BenchmarkPage.jsx` | Built, needs review | Benchmark chart with intervals, a scenario picker, other measures, and the comparison table with p-values. |
+| `frontend/src/components/RunHistory.jsx` | Built, needs review | Past runs from the database: open (with the stored message log), download the trace, or delete. |
+| `tests/test_metrics.py`, `tests/test_stats.py`, `tests/test_runner.py`, `tests/test_plots.py` | Done | Metrics on hand-built assignments; the statistics functions give known results; the runner, report and stored results work end to end. |
 
 Also responsible for: the results section of the report and recording `project-demo.mp4` (with the
 whole team).
+
+Samadhi built the runner, statistics, report plots and dashboard changes ahead of time on branch
+`samadhi/baselines-and-evaluation`, so the benchmark could run end to end. They are Ifadha's to review, change and own
+from here. The dashboard was checked in a real browser against the running backend.
 
 ## Shared deliverables and timeline
 

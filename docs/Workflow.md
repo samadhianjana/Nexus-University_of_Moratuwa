@@ -45,12 +45,12 @@
 - [x] FastAPI backend with SSE event stream and approval queue
 - [x] SQLite results database: runs, assignments, approvals, benchmark results (migrations, survives restarts)
 - [x] JavaScript dashboard: scenario controls, live log, approval queue, benchmark page
-- [ ] BTS On-Time / O&D / OurAirports loaders wired into the generator
+- [x] BTS On-Time / O&D / OurAirports loaders wired into the generator (`--data-source bts`; `python main.py prepare-data`)
 - [x] OR-Tools local optimiser inside airline agents (CP-SAT: seats to reveal and price level)
 - [x] Passenger utility (delay, deadline slack, overnight, connections), accessibility checks, split proposals with consent
 - [x] Airport agent: closures, curfews, transfer slot limits; class fairness in J(R); EU261 / US DOT policy rules
 - [x] Ablation switches: negotiation off, passenger agents off (`agents/ablation.py`)
-- [ ] Global oracle, stale-data central optimiser, single-agent baseline
+- [x] Global oracle, stale-data central optimiser, single-agent baseline (`baselines/`)
 - [ ] Group splitting with human approval: agent side done (`propose_split`); the coordinator does not call it yet
 - [x] Delayed and lost messages, timeouts, retries, failed and late-failing airline agents (`bus.py`, `coordinator.py`)
 - [x] Seat loss during negotiation, multiple cancellations (`holds.py`, `simulation.py`)
@@ -58,4 +58,5 @@
 - [x] Verifier: airport curfews and extra connection time for accessibility groups
 - [x] CI runs `pytest` on every pull request; failed passenger agents, configurable priority, economy interline caps, trace download
 - [ ] Integrate Anas, Randeepa and Ifadha branches; clean-environment test
-- [ ] Full benchmark matrix, ablations and statistical tests
+- [x] Benchmark matrix, ablations, paired bootstrap intervals, permutation tests, report tables and figures, dashboard views
+- [ ] Run the full benchmark (30 seeds) and write the results section; review the assumptions listed in `docs/PROJECT_DETAILS.md`

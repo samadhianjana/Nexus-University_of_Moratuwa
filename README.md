@@ -76,8 +76,17 @@ cd .. && python main.py serve        # open http://127.0.0.1:8000
 ```bash
 python main.py simulate --seed 42 --passengers 90 --second-disruption
 python main.py simulate --failed-airline UA
-python main.py benchmark --seeds 30
+python main.py benchmark --seeds 30                         # all methods, one scenario
+python main.py benchmark --matrix --ablations --seeds 30    # full scenario matrix with ablations
+python main.py benchmark --quick --seeds 4                  # small matrix for a fast check
+python main.py report                                       # tables and figures from the latest benchmark
+python main.py prepare-data --bts X.zip --date 2024-01-16   # once, to use real flights (see project/data/README.md)
+python main.py simulate --data-source bts                   # a run on real BTS flights
 ```
+
+The benchmark compares the federated system with FIFO, a single planner, a full-information oracle and a
+stale-data central optimiser on the same seeds, and writes paired confidence intervals and p-values. Escalated
+plans are approved by a simulated controller in batch runs (`--no-auto-approve` to turn that off).
 
 Scenario options for `simulate` (the same options are fields of `POST /api/runs`):
 
@@ -102,7 +111,8 @@ only probed once in later rounds.
 | What | Where |
 |---|---|
 | Runs, options, metrics, per-passenger assignments, approval decisions, benchmark results | SQLite database, `project/runs/flightrescue.db` (set `FLIGHTRESCUE_DB` to change it) |
-| Every protocol message of a run | JSONL trace, `project/runs/<run_id>.jsonl` |
+| Every protocol message of a run | JSONL trace, `project/runs/<run_id>.jsonl` (also downloadable at `/api/runs/<run_id>/trace`) |
+| Small slices cut from the large BTS files | `project/data/processed/` (rebuilt on demand) |
 | Live seat holds during a negotiation | Separate in-memory SQLite store per run (`holds.py`) |
 
 SQLite ships with Python, so there is no database server to install. The schema is created and
