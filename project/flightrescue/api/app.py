@@ -243,10 +243,17 @@ def benchmark(seeds: int = 5, passengers: int = 90) -> dict:
 @app.get("/api/benchmark/latest")
 def latest_benchmark() -> dict:
     """Most recent stored benchmark (e.g. one run offline with `python main.py benchmark`)."""
-    from ..evaluation.runner import summarise
+    from ..evaluation.runner import comparisons, headline_scenario, summarise, summarise_by_scenario
 
     rows = get_db().latest_benchmark()
-    return {"rows": rows, "summary": summarise(rows) if rows else {}}
+    if not rows:
+        return {"rows": [], "summary": {}, "by_scenario": {}, "comparisons": {}}
+    return {
+        "rows": rows,
+        "summary": summarise(rows, scenario=headline_scenario(rows)),  # the default scenario, as before
+        "by_scenario": summarise_by_scenario(rows),
+        "comparisons": comparisons(rows),  # flightrescue vs each method: mean difference, 95% interval, p-value
+    }
 
 
 # Serve the built JavaScript dashboard (project/frontend/dist) if present.

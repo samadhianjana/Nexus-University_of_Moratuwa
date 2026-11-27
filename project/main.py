@@ -4,6 +4,7 @@ Usage:
     python main.py serve                    # start the API (and built dashboard) on :8000
     python main.py simulate --seed 42       # run one scenario in the terminal
     python main.py benchmark --seeds 30     # run the benchmark and store results in runs/
+    python main.py benchmark --matrix --ablations --seeds 30   # full scenario matrix with ablations
     python main.py initdb                   # create or migrate the results database
 """
 
@@ -67,8 +68,17 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
     from flightrescue.db import get_db
     from flightrescue.evaluation.runner import run_benchmark, summarise
 
-    rows = run_benchmark(list(range(args.seeds)), args.passengers, db=get_db())
-    print(json.dumps(summarise(rows), indent=2))
+    from flightrescue.evaluation.runner import run_matrix, scenario_matrix, summarise_by_scenario
+
+    seeds = list(range(args.seeds))
+    if args.matrix or args.quick:
+        rows = run_matrix(
+            seeds, scenario_matrix(quick=args.quick), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
+        )
+        print(json.dumps(summarise_by_scenario(rows), indent=2))
+    else:
+        rows = run_benchmark(seeds, args.passengers, db=get_db(), auto_approve=not args.no_auto_approve)
+        print(json.dumps(summarise(rows), indent=2))
     print(f"full results: runs/benchmark.json and {settings.db_path}")
 
 
@@ -109,6 +119,10 @@ def main() -> None:
     b = sub.add_parser("benchmark", help="run the benchmark harness")
     b.add_argument("--seeds", type=int, default=30)
     b.add_argument("--passengers", type=int, default=90)
+    b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress scenarios)")
+    b.add_argument("--quick", action="store_true", help="a small matrix for a fast check")
+    b.add_argument("--no-auto-approve", action="store_true", help="leave escalated plans pending (they count as unrecovered)")
+    b.add_argument("--ablations", action="store_true", help="also run the ablation variants")
     b.set_defaults(func=cmd_benchmark)
 
     d = sub.add_parser("initdb", help="create or migrate the results database")

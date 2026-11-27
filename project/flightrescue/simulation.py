@@ -169,6 +169,27 @@ class Simulation:
         for req in self.approvals.list():
             self.db.save_approval(self.run_id, req.to_dict())
 
+    def _compute_metrics(self) -> dict:
+        sc = self.scenario
+        return compute_metrics(
+            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
+        )
+
+    def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
+        """Decide every pending approval request, as a controller would, then recompute the metrics.
+
+        A batch run has no human to answer, so escalated plans would stay "pending" and count as
+        unrecovered. The benchmark calls this with approve=True. Returns the number decided.
+        """
+        decided = sum(
+            self.coordinator.decide(req.approval_id, approve, controller, "automatic decision")
+            for req in self.approvals.list("pending")
+        )
+        if decided:
+            self.metrics = self._compute_metrics()
+            self.persist()
+        return decided
+
     def _run(self) -> dict:
         sc = self.scenario
         disrupted = sc.flights[sc.disrupted_flight]
@@ -195,9 +216,7 @@ class Simulation:
             self.coordinator.invalidate(affected)
             self.coordinator.recover(affected, not_before=disrupted.dep)
 
-        self.metrics = compute_metrics(
-            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
-        )
+        self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))
         self.bus.close()
         if self.db is not None:
