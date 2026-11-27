@@ -54,25 +54,36 @@ only files that bring other members' modules together.
 | `.env.example` | Done | Document every environment variable. No real values. |
 | `flightrescue/config.py` | Done | Objective weight presets, protocol timings (hold expiry, rounds, approval threshold), paths. |
 | `flightrescue/models.py` | Contract | Look after the domain objects. Change only with approval. |
-| `flightrescue/messages.py` | Contract | Protocol message types. Add types needed for timeouts and retries. |
-| `flightrescue/bus.py` | Done | Event bus and JSONL trace. Add simulated message delay and message loss. |
-| `flightrescue/holds.py` | Done | Atomic expiring seat holds. Add seat loss and inventory changes during negotiation. |
-| `flightrescue/verifier.py` | Extend | Hard-constraint checks: seats, connection times, interline rules, groups kept together, accessibility, curfews. |
-| `flightrescue/human.py` | Done | Approval queue. Add the controller's "modify plan" action. |
+| `flightrescue/messages.py` | Contract | Protocol message types. Timeout, retry, seat-loss and plan-modified types added. |
+| `flightrescue/bus.py` | Done | Event bus and JSONL trace, simulated message delay and loss. |
+| `flightrescue/holds.py` | Done | Atomic expiring seat holds, seat loss during negotiation. |
+| `flightrescue/verifier.py` | Done | Hard-constraint checks: seats, connection times, interline rules, accessibility buffer, curfews. Groups are kept together by the holds. |
+| `flightrescue/human.py` | Done | Approval queue, including the controller's "modify plan" action. |
 | `flightrescue/db.py` | Done | SQLite results database and its migrations. |
-| `flightrescue/simulation.py` | Extend | Wires one run together. Add multiple cancellations, seat-loss events and failed-agent scenarios. |
+| `flightrescue/simulation.py` | Done | Wires one run together: multiple cancellations, seat loss, failed agents, message loss and delay. |
 | `flightrescue/agents/base.py` | Contract | Agent interface the coordinator calls. |
 | `flightrescue/agents/__init__.py` | Done | Package exports. |
-| `flightrescue/agents/coordinator.py` | Extend | Rounds, matching, holds, escalation, replanning. Add timeouts, retries and handling for agents that stop responding. |
-| `flightrescue/api/app.py` | Extend | REST and Server-Sent Events endpoints. Add endpoints Ifadha's dashboard needs. |
+| `flightrescue/agents/coordinator.py` | Extend | Rounds, matching, holds, escalation, replanning, timeouts, retries, failed agents. Left: configurable passenger priority, "economy" interline limits (both marked TODO in the file), and timeouts and retries for passenger agents. |
+| `flightrescue/api/app.py` | Extend | REST and Server-Sent Events endpoints, including scenario options and controller "modify". Left: `GET /api/runs/{id}/trace` (download the JSONL message trace). |
 | `tests/conftest.py` | Done | Test setup (throwaway database). |
-| `tests/test_holds.py`, `tests/test_db.py`, `tests/test_api.py`, `tests/test_simulation.py` | Extend | Tests for the files above, including failure and replanning cases. |
-| `README.md` (repo root) | Done | Setup and run instructions. Keep it working from a clean clone. |
-| `docs/Workflow.md` | Extend | Process flow and status checklist. |
+| `tests/test_holds.py`, `tests/test_db.py`, `tests/test_api.py`, `tests/test_simulation.py` | Done | Tests for the files above, including failure and replanning cases. Add tests for the two coordinator items left. |
+| `README.md` (repo root) | Extend | Setup and run instructions. Add the new run options. |
+| `docs/Workflow.md` | Done | Process flow and status checklist. |
 | `.gitignore` (repo root) | Done | Keep secrets, data and build output out of git. |
+| `.github/workflows/tests.yml` | New | CI that runs `pytest` on every pull request. |
+| `docs/PROJECT_DETAILS.md` | Extend | Your parts only: API, features, limitations. |
 
-Also responsible for: merging pull requests, the clean-environment test on 28–29 Nov, and the final
-repository check against the submission guidelines.
+Everything left for Samadhi can be done in one day, using only files Samadhi owns and without waiting
+for anyone else: the CI workflow, README run options, the API / features / limitations parts of
+`docs/PROJECT_DETAILS.md`, the two coordinator items marked TODO (with tests), and two small additions:
+(1) failed passenger agents, so a passenger agent that stops answering gets the same timeout, retry and
+failure handling as an airline, with tests; (2) a trace download endpoint, `GET /api/runs/{id}/trace`,
+for the report and the demo, with a test.
+
+Handed over to Anas because they need everyone's finished work: merging pull requests, integrating
+the other members' branches, the clean-environment test, the final repository check against the
+submission guidelines, and leading the Phase 2 live demonstration (see Anas's section).
+`.github/CODEOWNERS` is also waiting on the team's GitHub usernames (open question at the end).
 
 ## Anas: data and baselines
 
@@ -94,6 +105,11 @@ Baselines take only a `Scenario` and return a metrics dictionary, so they never 
 | `flightrescue/baselines/single_agent.py` | Stub | One agent that sees everything and plans alone, without negotiation. |
 | `tests/test_data.py` | New | Loaders parse sample files; the same seed gives the same scenario. |
 | `tests/test_baselines.py` | New | Each baseline returns the metrics keys; the oracle is never worse than FIFO on the same seed. |
+
+Also responsible for (handed over from Samadhi): merging pull requests, integrating every member's
+branch into `main` (rebase, resolve conflicts, check that `pytest` passes and a run works end to end),
+the clean-environment test on a fresh clone, the final repository check against the submission
+guidelines, and leading the Phase 2 live demonstration on 7 Dec.
 
 Also responsible for: listing data sources and licences in `docs/PROJECT_DETAILS.md`, and running
 the benchmark seeds on 28 Nov.
@@ -157,14 +173,14 @@ Submission files have one owner who compiles them; everyone contributes their ow
 | `README.md` | Samadhi | Anas adds the data download steps |
 | `project-demo.mp4` | Ifadha | Everyone presents their own part |
 | Final report results and figures | Ifadha | Anas (baseline runs), Randeepa (ablations) |
-| Phase 2 live demonstration (7 Dec) | Samadhi | Everyone |
+| Phase 2 live demonstration (7 Dec) | Anas | Everyone |
 
 | Dates | Samadhi | Anas | Randeepa | Ifadha |
 |---|---|---|---|---|
-| 23 Nov | Freeze contracts, CODEOWNERS, CI running `pytest` | BTS and OurAirports loaders | Read `agents/base.py`, design the airline CP-SAT model | Metrics review, `RunHistory.jsx` |
-| 24–25 Nov | Message delay and loss, seat loss in `holds.py` | Generator on real BTS flights, two-stop routes | Airline CP-SAT optimiser, passenger utility | Scenario matrix in `runner.py` |
-| 26–27 Nov | Timeouts, retries, failed agents, controller "modify" action; integrate all branches | Oracle, stale central, single-agent baselines | Group splitting, accessibility, curfews, policy rules | `stats.py`, `plots.py`, benchmark page with intervals |
-| 28–29 Nov | Clean-environment test, final repo check | Run benchmark seeds | Ablation switches, agent tests | Results tables, demo video |
-| 7 Dec | Phase 2 live demo | Scalability runs | Feature additions | Demo dashboard |
+| 23 Nov | Freeze contracts (done) | BTS and OurAirports loaders | Read `agents/base.py`, design the airline CP-SAT model | Metrics review, `RunHistory.jsx` |
+| 24–25 Nov | Message delay and loss, seat loss in `holds.py` (done) | Generator on real BTS flights, two-stop routes | Airline CP-SAT optimiser, passenger utility | Scenario matrix in `runner.py` |
+| 26–27 Nov | Timeouts, retries, failed agents, controller "modify" action (done) | Oracle, stale central, single-agent baselines; integrate all branches | Group splitting, accessibility, curfews, policy rules | `stats.py`, `plots.py`, benchmark page with intervals |
+| 28–29 Nov | One-day set: CI workflow, README, `PROJECT_DETAILS.md`, coordinator TODOs, failed passenger agents, trace endpoint, all with tests | Run benchmark seeds, clean-environment test, final repo check | Ablation switches, agent tests | Results tables, demo video |
+| 7 Dec | Support the demo (backend questions, fixes) | Lead the Phase 2 live demo, scalability runs | Feature additions | Demo dashboard |
 
 Open question: GitHub usernames for each member, needed for the `.github/CODEOWNERS` file.
