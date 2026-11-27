@@ -322,3 +322,34 @@ def test_economy_seat_cap_zero_blocks_the_partner_entirely():
     sim = _run(protocol=ProtocolConfig(economy_seat_cap=0))
     assert _partner_seats(sim, "UA") == 0
     assert sim.metrics["hard_constraint_violations"] == 0
+
+
+# ---------------------------------------------------------------- ablation and agent wiring
+
+
+def test_passenger_agents_off_means_nobody_takes_a_refund():
+    from flightrescue.agents.ablation import apply_ablations
+
+    on = Simulation(RunOptions(seed=1, passengers=90, write_trace=False))
+    off = Simulation(RunOptions(seed=1, passengers=90, write_trace=False))
+    apply_ablations(off, passenger_agents=False)
+    m_on, m_off = on.run(), off.run()
+    wanting = sum(g.prefers_refund for g in on.scenario.groups.values())
+    assert wanting > 0  # the scenario really has refund-seekers, so this test can fail
+    assert m_on["passengers_refund"] > 0
+    assert m_off["passengers_refund"] == 0
+    assert m_off["hard_constraint_violations"] == 0
+
+
+def test_passenger_agents_see_the_public_timetable():
+    sim = Simulation(RunOptions(seed=1, passengers=30, write_trace=False))
+    assert all(a._schedule is sim.scenario.flights for a in sim.passengers.values())
+
+
+def test_assisted_groups_are_never_given_a_short_connection():
+    sim = _run()
+    for pnr, a in sim.coordinator.assignments.items():
+        g = sim.scenario.groups[pnr]
+        if g.accessibility and a.status == "rebooked" and len(a.itinerary.flight_ids) > 1:
+            legs = [sim.scenario.flights[f] for f in a.itinerary.flight_ids]
+            assert all(b.dep - x.arr >= 90 for x, b in zip(legs, legs[1:]))

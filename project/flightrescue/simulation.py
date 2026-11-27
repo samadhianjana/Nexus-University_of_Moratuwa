@@ -69,7 +69,7 @@ class Simulation:
         }
         if opts.failed_airline in self.airlines and opts.failed_airline_round <= 1:
             self.airlines[opts.failed_airline].failed = True
-        self.passengers = {p: PassengerCoalitionAgent(g, self.bus) for p, g in sc.groups.items()}
+        self.passengers = {p: PassengerCoalitionAgent(g, self.bus, schedule=sc.flights) for p, g in sc.groups.items()}
         if opts.failed_passenger_fraction > 0:
             pnrs = sorted(self.passengers)
             k = round(len(pnrs) * min(1.0, opts.failed_passenger_fraction))

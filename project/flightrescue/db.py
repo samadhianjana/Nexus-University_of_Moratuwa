@@ -259,7 +259,7 @@ class Database:
     def latest_benchmark(self) -> list[dict]:
         rows = self._query(
             "SELECT * FROM benchmark_results WHERE benchmark_id = "
-            "(SELECT benchmark_id FROM benchmark_results ORDER BY created_at DESC LIMIT 1) ORDER BY id"
+            "(SELECT benchmark_id FROM benchmark_results ORDER BY created_at DESC, id DESC LIMIT 1) ORDER BY id"
         )
         return [{"method": r["method"], "seed": r["seed"], **_loads(r["metrics"])} for r in rows]
 

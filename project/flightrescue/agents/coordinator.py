@@ -132,7 +132,7 @@ class RecoveryExchangeCoordinator(Agent):
             if not answered:
                 continue  # unreachable passenger agent: no bid, no assignment this round
             bids[pnr] = ranked
-            if agent.group.prefers_refund:
+            if agent.active and agent.group.prefers_refund:  # passenger agents off: no preferences, no refunds
                 self.assignments[pnr] = Assignment(pnr, "refund", note="passenger chose refund")
 
         progressed = False
