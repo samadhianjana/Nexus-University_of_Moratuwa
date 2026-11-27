@@ -2,11 +2,27 @@
 
 Owns its seat inventory, cost model and commercial rules, and reveals only partial
 seat offers (flight, quantity, transfer price, hold time, version).
+
+Each CALL_FOR_CAPACITY is answered by a small local OR-Tools CP-SAT model:
+
+* x[f]       seats revealed on flight f, 0 <= x[f] <= min(requested, free - reserve, reveal cap)
+* y[f, l]    1 if flight f is quoted at price level l (at most one level per flight)
+* budget     the seats handed to the exchange in one call are limited to a share of the
+             free seats across the requested flights, so the full inventory is never shown
+
+Objective: maximise expected margin, sum of x[f] * (price[l] * accept[f, l] - displacement[f]).
+`accept` falls with price when a flight is empty (passengers have other choices) and stays
+near 1 when it is nearly full (scarce seats), so full flights are quoted higher.
+`displacement` is the value of keeping a seat for the airline's own future sales, which grows
+with the load factor, so the budget goes first to flights with spare capacity.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
+
+from ortools.sat.python import cp_model
 
 from ..bus import EventBus
 from ..holds import HoldStore
@@ -15,6 +31,22 @@ from ..models import Flight, Offer
 from .base import Agent
 
 _offer_ids = itertools.count(1)
+
+# Price levels as multiples of the carrier's base transfer price. Capped at 1.3x: higher
+# quotes push family bookings over the controller's approval threshold and, under high load,
+# leave more passengers waiting for approval (tested on seeds 0-9, 250 passengers).
+PRICE_LEVELS = (1.0, 1.1, 1.2, 1.3)
+SCALE = 100  # CP-SAT works on integers: money is scaled to cents
+
+# Commercial defaults; a carrier's private `costs` entry may override any of them.
+DEFAULT_COMMERCIAL = {
+    "reserve_seats": 0,  # seats never released to the exchange
+    "base_transfer_price": 250.0,
+    "price_elasticity": 4.0,  # how fast acceptance falls with price on an empty flight
+    "displacement_factor": 0.6,  # displacement cost per seat = base * factor * load_factor^2
+    "max_reveal_share": 0.9,  # most of a flight's free seats revealed in one offer
+    "call_budget_share": 0.85,  # most of the requested flights' free seats revealed in one call
+}
 
 
 class AirlineInventoryAgent(Agent):
@@ -26,6 +58,7 @@ class AirlineInventoryAgent(Agent):
         holds: HoldStore,
         costs: dict,
         hold_ttl: float,
+        negotiate: bool = True,
     ) -> None:
         super().__init__(f"airline:{carrier}", bus)
         self.carrier = carrier
@@ -34,42 +67,119 @@ class AirlineInventoryAgent(Agent):
         self._costs = costs  # private economics, never published
         self._hold_ttl = hold_ttl
         self._version = 0
+        # Ablation switch: False posts every free seat at the base price (no local optimisation).
+        self.negotiate = negotiate
+        self.last_solver_status: str | None = None
 
     def owns(self, flight_id: str) -> bool:
         return flight_id in self._flights
 
+    def _param(self, key: str) -> float:
+        return self._costs.get(key, DEFAULT_COMMERCIAL[key])
+
+    # ------------------------------------------------------------------ decision
+
     def respond_to_call(self, demand: dict[str, int]) -> list[Offer]:
         """Answer a CALL_FOR_CAPACITY with partial offers for this carrier's flights.
 
-        `demand` maps flight_id -> seats requested.
-
-        TODO: replace the greedy rule with a local OR-Tools CP-SAT / min-cost-flow model that
-        decides which requests to accept and at what simulated transfer price.
+        `demand` maps flight_id -> seats requested. Returns the offers it published.
         """
         if self.failed:
             return []
         self._version += 1
+        state = self._open_requests(demand)
+        if not state:
+            return []
+        if self.negotiate:
+            plan = self._optimise(state)
+        else:
+            base = self._param("base_transfer_price")
+            plan = {fid: (min(s["free"], s["wanted"]), base) for fid, s in state.items()}
+
         offers: list[Offer] = []
-        reserve = self._costs.get("reserve_seats", 0)
-        base_price = self._costs.get("base_transfer_price", 250.0)
-        for flight_id, wanted in demand.items():
-            f = self._flights.get(flight_id)
-            if f is None or f.cancelled:
+        for flight_id in sorted(plan):
+            seats, price = plan[flight_id]
+            if seats <= 0:
                 continue
-            free = self._holds.free_seats(flight_id) - reserve
-            if free <= 0:
-                continue
-            seats = min(free, wanted)
-            scarcity = 1.0 + max(0.0, 1.0 - free / max(1, f.capacity)) * 0.5
             offer = Offer(
                 offer_id=f"OF{next(_offer_ids):06d}",
                 carrier=self.carrier,
                 flight_id=flight_id,
                 seats=seats,
-                transfer_price=round(base_price * scarcity, 2),
+                transfer_price=round(price, 2),
                 hold_seconds=self._hold_ttl,
                 version=self._version,
             )
             offers.append(offer)
             self.send(MessageType.AIRLINE_OFFER, offer.to_dict(), recipient="coordinator")
         return offers
+
+    def _open_requests(self, demand: dict[str, int]) -> dict[str, dict]:
+        """Private view of each requested flight that still has seats to give."""
+        reserve = int(self._param("reserve_seats"))
+        state: dict[str, dict] = {}
+        for flight_id, wanted in demand.items():
+            f = self._flights.get(flight_id)
+            if f is None or f.cancelled or wanted <= 0:
+                continue
+            free = self._holds.free_seats(flight_id) - reserve
+            if free <= 0:
+                continue
+            load = 1.0 - free / max(1, f.capacity)
+            state[flight_id] = {"free": free, "wanted": wanted, "load": min(1.0, max(0.0, load))}
+        return state
+
+    def _acceptance(self, level: float, load: float) -> float:
+        return max(0.0, 1.0 - (level - 1.0) * self._param("price_elasticity") * (1.0 - load))
+
+    def _optimise(self, state: dict[str, dict]) -> dict[str, tuple[int, float]]:
+        """Solve the local CP-SAT model. Returns flight_id -> (seats, transfer price)."""
+        base = self._param("base_transfer_price")
+        share = self._param("max_reveal_share")
+        m = cp_model.CpModel()
+        x: dict[str, cp_model.IntVar] = {}
+        terms = []
+        levels: dict[str, list[tuple[cp_model.IntVar, float]]] = {}
+        for fid, s in state.items():
+            cap = min(s["wanted"], max(1, math.floor(s["free"] * share)))
+            displacement = base * self._param("displacement_factor") * s["load"] ** 2
+            parts = []
+            levels[fid] = []
+            for i, level in enumerate(PRICE_LEVELS):
+                y = m.NewBoolVar(f"y_{fid}_{i}")
+                xl = m.NewIntVar(0, cap, f"x_{fid}_{i}")
+                m.Add(xl <= cap * y)
+                margin = base * level * self._acceptance(level, s["load"]) - displacement
+                terms.append(round(margin * SCALE) * xl)
+                parts.append(xl)
+                levels[fid].append((y, base * level))
+            m.AddAtMostOne(y for y, _ in levels[fid])
+            x[fid] = m.NewIntVar(0, cap, f"x_{fid}")
+            m.Add(x[fid] == sum(parts))
+        budget = max(1, math.floor(sum(s["free"] for s in state.values()) * self._param("call_budget_share")))
+        m.Add(sum(x.values()) <= budget)
+        m.Maximize(sum(terms))
+
+        solver = cp_model.CpSolver()
+        solver.parameters.num_search_workers = 1  # deterministic
+        solver.parameters.max_time_in_seconds = 2.0
+        status = solver.Solve(m)
+        self.last_solver_status = solver.StatusName(status)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return self._fallback(state)
+
+        plan: dict[str, tuple[int, float]] = {}
+        for fid in state:
+            seats = solver.Value(x[fid])
+            price = next((p for y, p in levels[fid] if solver.Value(y)), base)
+            plan[fid] = (seats, price)
+        return plan
+
+    def _fallback(self, state: dict[str, dict]) -> dict[str, tuple[int, float]]:
+        """Greedy rule used only if the solver gives no answer."""
+        base = self._param("base_transfer_price")
+        share = self._param("max_reveal_share")
+        return {
+            fid: (min(s["wanted"], max(1, math.floor(s["free"] * share))), base * (1.0 + s["load"] * 0.5))
+            for fid, s in state.items()
+        }
