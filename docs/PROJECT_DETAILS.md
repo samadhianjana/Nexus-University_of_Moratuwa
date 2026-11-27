@@ -45,6 +45,68 @@
 Objective: J(R) = λ1·N_stranded + λ2·ΣDelay + λ3·Cost + λ4·FairnessPenalty + λ5·GroupSplit + λ6·ConnectionRisk
 (`objective.py`, weights in `config.py`).
 
+### Agent decision logic
+
+**Airline Inventory Agent** (`agents/airline.py`). Each call for capacity is answered by a small local
+OR-Tools CP-SAT model built only from the carrier's private data:
+
+- Variables: seats revealed per requested flight, and one price level per flight (1.0, 1.1, 1.2 or 1.3 × the
+  carrier's base transfer price).
+- Limits: never more than requested, never more than free seats minus the carrier's reserve, at most 90% of a
+  flight's free seats, and at most 85% of the free seats across all requested flights in one call. The
+  exchange therefore never sees the full inventory.
+- Objective: maximise expected margin, seats × (price × acceptance − displacement cost). Acceptance falls with
+  price on emptier flights; displacement cost (the value of keeping a seat for the airline's own sales) grows
+  with the load factor. As a result, scarce seats are quoted higher and the seat budget goes first to flights
+  with spare room.
+- The solver runs single-threaded, so the same seed always gives the same offers. If it ever gives no answer,
+  a greedy rule is used instead.
+- Price levels are capped at 1.3×. With up to 1.5×, more family bookings crossed the controller's cost
+  threshold, and under high load (250 passengers, seeds 0–9) recovery fell from 61.7% to 55.3%.
+
+**Passenger Coalition Agent** (`agents/passenger.py`).
+
+- Hard rejections: the deadline, overnight arrival when not accepted, and for assisted travellers more than
+  one connection or less than 90 minutes to connect (checked when the public timetable is given).
+- Utility: delay × the group's own cost per minute, a penalty for less than 60 minutes of slack before a
+  deadline, a penalty for a night away, and a cost per connection. That cost is 4× higher for assisted
+  travellers and 1.5× higher for elite travellers.
+- Group splitting: `propose_split` offers to spread a group across itineraries only when no single itinerary
+  fits it. This needs the group's consent (`keep_together` is false), never applies to an assisted group, and
+  always needs controller approval.
+
+**Airport and Connection Agent** (`agents/airport.py`).
+
+- Minimum connection times, airport closures, curfews (they may wrap midnight) and hours with no spare
+  transfer slots.
+- `connection_ok` applies all of these while candidate itineraries are built, so bad connections are dropped
+  before any seats are held. `itinerary_ok` also checks direct flights.
+- The curfew table is shared with the verifier.
+
+**Objective** (`objective.py`).
+
+- Per itinerary: delay, cost and connection risk. An assisted connection counts as twice the risk.
+- `class_fairness` reports mean delay and the stranded share per priority class. Stranded passengers count
+  with the worst delay in the run.
+- The fairness term of J(R) is the delay Gini plus the relative delay gap and the stranded-share gap between
+  classes.
+
+**Policy** (`policy.py`). Simplified, non-binding recommendations after a cancellation:
+
+- EU261: reimbursement or rerouting; meals at 2 h, 3 h or 4 h by distance band; a hotel when an overnight
+  stay is needed; compensation reported as "may apply" by band, unless the cause was extraordinary or
+  notice was given 14 or more days ahead.
+- US DOT: automatic refund if rebooking is declined; partner rerouting only where agreed; care only for
+  delays the airline controls (meals at 3 h, hotel overnight).
+- No money amounts are calculated.
+
+**Ablation switches** (`agents/ablation.py`). Call `apply_ablations(sim, negotiation=..., passenger_agents=...)`
+after building a `Simulation` and before `run()`:
+
+- `negotiation=False`: airlines post all free seats at the base price, with no optimisation.
+- `passenger_agents=False`: no passenger preferences. Every offered itinerary is accepted, ranked by arrival
+  time, and nobody takes a refund. The verifier still enforces hard limits.
+
 ## Technical stack
 
 | Component | Choice |
@@ -89,7 +151,9 @@ All third-party resources used in the project are listed here, as the submission
 
 **AI models and services:** none in the running system yet. *(List any LLM used for policy interpretation or explanations here.)*
 
-**AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests.
+**AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests, and to help write the agent decision logic (airline CP-SAT model,
+passenger utility and group splitting, airport constraints, class fairness, policy rules, ablation switches)
+and its tests.
 
 ## Limitations and ethics
 

@@ -46,9 +46,12 @@
 - [x] SQLite results database: runs, assignments, approvals, benchmark results (migrations, survives restarts)
 - [x] JavaScript dashboard: scenario controls, live log, approval queue, benchmark page
 - [ ] BTS On-Time / O&D / OurAirports loaders wired into the generator
-- [ ] OR-Tools local optimiser inside airline agents
+- [x] OR-Tools local optimiser inside airline agents (CP-SAT: seats to reveal and price level)
+- [x] Passenger utility (delay, deadline slack, overnight, connections), accessibility checks, split proposals with consent
+- [x] Airport agent: closures, curfews, transfer slot limits; class fairness in J(R); EU261 / US DOT policy rules
+- [x] Ablation switches: negotiation off, passenger agents off (`agents/ablation.py`)
 - [ ] Global oracle, stale-data central optimiser, single-agent baseline
-- [ ] Group splitting with human approval, accessibility checks, curfews
+- [ ] Group splitting with human approval: agent side done (`propose_split`); the coordinator does not call it yet
 - [x] Delayed and lost messages, timeouts, retries, failed and late-failing airline agents (`bus.py`, `coordinator.py`)
 - [x] Seat loss during negotiation, multiple cancellations (`holds.py`, `simulation.py`)
 - [x] Controller "modify plan" action (`human.py`, `coordinator.py`, `/api/runs/{id}/approvals/{id}/modify`)
