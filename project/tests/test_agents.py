@@ -1,8 +1,10 @@
 from flightrescue.agents.airline import AirlineInventoryAgent
+from flightrescue.agents.airport import AirportConnectionAgent
 from flightrescue.agents.passenger import PassengerCoalitionAgent
 from flightrescue.bus import EventBus
 from flightrescue.holds import HoldStore
 from flightrescue.models import Flight, Itinerary, PassengerGroup
+from flightrescue.simulation import RunOptions, Simulation
 
 SCHEDULED = 750  # 12:30
 
@@ -158,3 +160,34 @@ def test_split_proposal_needs_approval_and_covers_everyone():
     # No split when one itinerary fits the whole group, or when seats do not cover it
     assert agent.propose_split([(_it(["AA1"], SCHEDULED + 60), 4)]) is None
     assert agent.propose_split([(_it(["AA1"], SCHEDULED + 60), 1), (_it(["AA2"], SCHEDULED + 90), 1)]) is None
+
+
+# ---------------------------------------------------------------- airport
+
+
+def test_airport_curfew_closure_and_slots():
+    airport = AirportConnectionAgent(_bus(), {"DEN": 45})
+    f1 = Flight("AA4", "AA", "ORD", "DEN", 600, 750, 160, 0)
+    f2 = Flight("AA5", "AA", "DEN", "SFO", 810, 900, 160, 0)
+    tight = Flight("AA6", "AA", "DEN", "SFO", 780, 870, 160, 0)  # 30 min < 45 MCT
+    assert airport.connection_ok(f1, f2) and not airport.connection_ok(f1, tight)
+    airport.restrict_slots("DEN", [13])
+    assert not airport.connection_ok(f1, f2)  # departs DEN 13:30
+    assert airport.itinerary_ok([f2])[0]  # a direct flight needs no transfer slot
+    airport.slot_restrictions.clear()
+    airport.set_curfew("SFO", 14 * 60 + 45, 6 * 60)  # wraps midnight
+    assert not airport.connection_ok(f1, f2)  # arrives SFO 15:00
+    assert airport.itinerary_ok([f2]) == (False, "AA5 arrives SFO during curfew")
+    airport.curfews.clear()
+    airport.close_airport("DEN")
+    assert not airport.connection_ok(f1, f2)
+    airport.reopen_airport("DEN")
+    assert airport.itinerary_ok([f1, f2]) == (True, "")
+
+
+def test_airport_curfew_is_shared_with_the_verifier():
+    sim = Simulation(RunOptions(seed=1, passengers=30, write_trace=False))
+    sim.airport.set_curfew("SFO", 0, 23 * 60 + 59)  # SFO closed nearly all day
+    m = sim.run()
+    assert m["passengers_rebooked"] == 0
+    assert m["hard_constraint_violations"] == 0
