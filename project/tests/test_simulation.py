@@ -24,3 +24,301 @@ def test_second_disruption_replans_only_affected_passengers():
 def test_fifo_baseline_runs():
     m = fifo.solve(generate_scenario(1, 90))
     assert m["passengers_total"] == 90
+
+
+from collections import Counter  # noqa: E402
+
+from flightrescue.config import ProtocolConfig  # noqa: E402
+from flightrescue.verifier import ConstraintVerifier  # noqa: E402
+
+
+def _types(sim):
+    return Counter(m.type.value for m in sim.bus.events_since(0))
+
+
+def _run(**kw):
+    protocol = kw.pop("protocol", ProtocolConfig())
+    sim = Simulation(RunOptions(seed=1, passengers=90, write_trace=False, protocol=protocol, **kw))
+    sim.run()
+    return sim
+
+
+def test_lost_messages_cause_timeouts_and_retries_but_stay_safe():
+    sim = _run(protocol=ProtocolConfig(message_loss_probability=0.5))
+    t = _types(sim)
+    assert t["TIMEOUT"] > 0 and t["RETRY"] > 0
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
+def test_same_seed_loses_the_same_messages():
+    a = _run(protocol=ProtocolConfig(message_loss_probability=0.4))
+    b = _run(protocol=ProtocolConfig(message_loss_probability=0.4))
+    assert _types(a) == _types(b)
+    assert a.metrics["passengers_recovered"] == b.metrics["passengers_recovered"]
+
+
+def test_replies_slower_than_the_timeout_count_as_timeouts():
+    sim = _run(protocol=ProtocolConfig(message_delay_seconds=20.0, agent_timeout_seconds=5.0))
+    t = _types(sim)
+    assert t["TIMEOUT"] > 0 and t["AGENT_FAILURE"] > 0
+    assert sim.metrics["hard_constraint_violations"] == 0
+    assert sim.bus.clock > 0
+
+
+def test_small_delay_under_the_timeout_causes_no_timeouts():
+    sim = _run(protocol=ProtocolConfig(message_delay_seconds=1.0, agent_timeout_seconds=5.0))
+    assert _types(sim)["TIMEOUT"] == 0
+    assert sim.bus.clock > 0
+
+
+def test_failed_airline_is_declared_after_retries_then_only_probed():
+    sim = _run(failed_airline="UA")
+    msgs = sim.bus.events_since(0)
+    failures = [m for m in msgs if m.type.value == "AGENT_FAILURE"]
+    assert failures and failures[0].payload["attempts"] == ProtocolConfig().max_retries + 1
+    later = [m for m in msgs if m.type.value == "TIMEOUT" and m.payload["round"] > 1]
+    assert all(m.payload["attempt"] == 1 for m in later)  # suspected agents get a single probe
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
+def test_airline_that_fails_in_round_two_is_still_handled():
+    sim = _run(failed_airline="UA", failed_airline_round=2)
+    assert sim.metrics["hard_constraint_violations"] == 0
+    assert sim.metrics["passengers_total"] == 90
+
+
+def test_seat_loss_replans_the_bumped_passengers_without_overbooking():
+    sim = _run(seat_loss_events=2)
+    t = _types(sim)
+    assert t["SEAT_LOSS"] == 2
+    assert sim.metrics["hard_constraint_violations"] == 0
+    assert len(sim.coordinator.assignments) == len(sim.scenario.groups)
+
+
+def test_multiple_cancellations_each_replan_cleanly():
+    sim = _run(cancellations=4)
+    assert _types(sim)["DISRUPTION_NOTICE"] == 4
+    assert sim.metrics["hard_constraint_violations"] == 0
+    for a in sim.coordinator.assignments.values():
+        if a.status == "rebooked":
+            assert not any(sim.scenario.flights[f].cancelled for f in a.itinerary.flight_ids)
+
+
+def _pending_run():
+    """A run where one escalated plan is waiting for the controller."""
+    sim = Simulation(
+        RunOptions(
+            seed=1, passengers=90, write_trace=False, protocol=ProtocolConfig(human_approval_cost_threshold=500.0)
+        )
+    )
+    sim.run()
+    return sim, sim.approvals.list("pending")
+
+
+def test_controller_can_modify_a_plan():
+    sim, pending = _pending_run()
+    assert pending
+    req = pending[0]
+    group = sim.scenario.groups[req.pnr]
+    old = req.options[0]["flight_ids"]
+    graph_alternatives = [
+        f for f in sim.scenario.flights.values()
+        if f.origin == group.origin and f.dest == group.dest and f.flight_id not in old and not f.cancelled
+        and f.flight_id in sim.coordinator._quotes and f.dep >= sim.scenario.flights[sim.scenario.disrupted_flight].dep
+    ]
+    assert graph_alternatives
+    for alt in graph_alternatives:
+        ok, msg = sim.coordinator.modify(req.approval_id, [alt.flight_id], note="test")
+        if ok:
+            break
+    else:
+        raise AssertionError(f"no direct alternative was accepted: {msg}")
+    assert sim.approvals.get(req.approval_id).status == "modified"
+    assert sim.coordinator.assignments[req.pnr].status == "rebooked"
+    assert sim.coordinator.assignments[req.pnr].itinerary.flight_ids == [alt.flight_id]
+    assert "PLAN_MODIFIED" in _types(sim)
+    assert sim.verifier.audit(sim.coordinator.assignments, sim.scenario.groups) == []
+
+
+def test_invalid_modification_keeps_the_original_hold():
+    sim, pending = _pending_run()
+    req = pending[0]
+    free_before = {f: sim.holds.free_seats(f) for f in req.options[0]["flight_ids"]}
+    ok, msg = sim.coordinator.modify(req.approval_id, ["NOPE1"])
+    assert not ok and "unknown" in msg
+    assert sim.approvals.get(req.approval_id).status == "pending"
+    assert {f: sim.holds.free_seats(f) for f in free_before} == free_before
+    assert sim.coordinator.decide(req.approval_id, True)  # the original plan can still be approved
+
+
+def test_replanning_rejects_stale_approval_requests():
+    sim, pending = _pending_run()
+    req = pending[0]
+    sim.coordinator.invalidate([req.pnr])
+    assert sim.approvals.get(req.approval_id).status == "rejected"
+    assert sim.coordinator.decide(req.approval_id, True) is False
+
+
+def _mini_verifier(**kw):
+    from flightrescue.models import Flight
+
+    flights = {
+        "A1": Flight("A1", "AA", "ORD", "DEN", 600, 700, 100, 0),
+        "A2": Flight("A2", "AA", "DEN", "SFO", 750, 900, 100, 0),
+    }
+    return flights, ConstraintVerifier(flights, {}, {"DEN": 45}, **kw)
+
+
+def _group(**kw):
+    from flightrescue.models import PassengerGroup
+
+    return PassengerGroup("P1", 2, "ORD", "SFO", "AA100", 800, **kw)
+
+
+def _itinerary():
+    from flightrescue.models import Itinerary
+
+    return Itinerary("P1", ["A1", "A2"], 900, ["AA", "AA"])
+
+
+def test_curfew_blocks_a_leg_in_the_quiet_period():
+    _, v = _mini_verifier(curfews={"SFO": (880, 960)})  # arrival at 900 falls inside
+    rules = [x.rule for x in v.check_itinerary(_group(), _itinerary(), "AA", 0, set())]
+    assert "airport_curfew" in rules
+
+
+def test_curfew_window_can_wrap_midnight():
+    _, v = _mini_verifier(curfews={"ORD": (23 * 60, 6 * 60)})  # 23:00-06:00; departure 10:00 is fine
+    assert v.check_itinerary(_group(), _itinerary(), "AA", 0, set()) == []
+    v.curfews["ORD"] = (9 * 60, 11 * 60)
+    assert [x.rule for x in v.check_itinerary(_group(), _itinerary(), "AA", 0, set())] == ["airport_curfew"]
+
+
+def test_accessibility_group_needs_extra_connection_time():
+    _, v = _mini_verifier()  # 50 min gap, MCT 45, buffer 30
+    assert v.check_itinerary(_group(), _itinerary(), "AA", 0, set()) == []
+    rules = [x.rule for x in v.check_itinerary(_group(accessibility=True), _itinerary(), "AA", 0, set())]
+    assert rules == ["accessibility_connection"]
+
+
+def test_seat_loss_with_pending_approvals_leaves_no_stale_requests():
+    sim = Simulation(
+        RunOptions(
+            seed=1, passengers=90, seat_loss_events=4, write_trace=False,
+            protocol=ProtocolConfig(human_approval_cost_threshold=500.0),
+        )
+    )
+    sim.run()
+    assert sim.metrics["hard_constraint_violations"] == 0
+    for req in sim.approvals.list("pending"):
+        a = sim.coordinator.assignments[req.pnr]
+        assert a.status == "pending_approval"
+        assert sim.holds.commit(req.hold_id)  # its seats are still held, so the controller can approve it
+    for req in sim.approvals.list("rejected"):
+        assert sim.coordinator.decide(req.approval_id, True) is False
+
+
+# ---------------------------------------------------------------- failed passenger agents
+
+
+def test_unreachable_passenger_agents_time_out_retry_and_are_stranded_safely():
+    sim = _run(failed_passenger_fraction=0.2)
+    failed = [p for p, a in sim.passengers.items() if a.failed]
+    assert len(failed) == round(len(sim.passengers) * 0.2)
+    msgs = sim.bus.events_since(0)
+    declared = {m.payload["agent"] for m in msgs if m.type.value == "AGENT_FAILURE"}
+    assert {f"passenger:{p}" for p in failed} <= declared
+    first = [m for m in msgs if m.type.value == "AGENT_FAILURE" and m.payload["agent"] == f"passenger:{failed[0]}"][0]
+    assert first.payload["attempts"] == ProtocolConfig().max_retries + 1
+    for p in failed:
+        a = sim.coordinator.assignments[p]
+        assert a.status == "stranded" and a.note == "passenger agent unreachable"
+    assert sim.metrics["hard_constraint_violations"] == 0
+    assert sim.metrics["passengers_total"] == 90
+
+
+def test_reachable_passengers_are_still_recovered_when_others_are_unreachable():
+    sim = _run(failed_passenger_fraction=0.2)
+    reachable = [a for p, a in sim.coordinator.assignments.items() if not sim.passengers[p].failed]
+    assert any(a.status == "rebooked" for a in reachable)
+    assert all(a.note != "passenger agent unreachable" for a in reachable)
+
+
+def test_failed_passenger_choice_is_deterministic():
+    a, b = _run(failed_passenger_fraction=0.3), _run(failed_passenger_fraction=0.3)
+    assert {p for p, x in a.passengers.items() if x.failed} == {p for p, x in b.passengers.items() if x.failed}
+
+
+def test_no_failed_passengers_by_default():
+    sim = _run()
+    assert not any(a.failed for a in sim.passengers.values())
+    assert _types(sim)["AGENT_FAILURE"] == 0
+
+
+# ---------------------------------------------------------------- configurable priority
+
+
+def test_priority_orders_change_who_picks_first():
+    def order(priority):
+        sim = Simulation(RunOptions(seed=1, passengers=90, write_trace=False, protocol=ProtocolConfig(priority=priority)))
+        return sim.coordinator._priority_order(list(sim.scenario.groups))
+
+    groups = Simulation(RunOptions(seed=1, passengers=90, write_trace=False)).scenario.groups
+    largest = order("largest_first")
+    assert [groups[p].size for p in largest] == sorted((g.size for g in groups.values()), reverse=True)
+    assert order("fifo") == sorted(groups)
+    dl = order("deadline_first")
+    deadlines = [groups[p].deadline for p in dl]
+    with_dl = [d for d in deadlines if d is not None]
+    assert with_dl == sorted(with_dl) and deadlines[: len(with_dl)] == with_dl  # no-deadline groups go last
+    default = order("default")
+    assert groups[default[0]].accessibility or not any(g.accessibility for g in groups.values())
+    assert len({tuple(order(p)) for p in ("default", "largest_first", "deadline_first", "fifo")}) > 1
+
+
+def test_every_priority_is_safe():
+    for priority in ("default", "largest_first", "deadline_first", "fifo"):
+        sim = _run(protocol=ProtocolConfig(priority=priority))
+        assert sim.metrics["hard_constraint_violations"] == 0
+
+
+# ---------------------------------------------------------------- economy interline limits
+
+
+def _partner_seats(sim, carrier):
+    return sum(
+        sim.scenario.groups[p].size
+        for p, a in sim.coordinator.assignments.items()
+        if a.status in ("rebooked", "pending_approval") and a.itinerary and carrier in a.itinerary.carriers
+    )
+
+
+def test_economy_limits_are_off_by_default():
+    sim = _run()
+    assert _partner_seats(sim, "UA") > 20  # the uncapped run does use the economy partner heavily
+
+
+def test_economy_seat_cap_is_honoured():
+    base = _run()
+    sim = _run(protocol=ProtocolConfig(economy_seat_cap=10))
+    assert _partner_seats(sim, "UA") <= 10
+    assert _partner_seats(base, "UA") > _partner_seats(sim, "UA")
+    reasons = [m.payload["reason"] for m in sim.bus.events_since(0) if m.type.value == "REJECT" and "reason" in m.payload]
+    assert any(r.startswith("economy seat cap") for r in reasons)
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
+def test_economy_price_cap_is_honoured():
+    sim = _run(protocol=ProtocolConfig(economy_price_cap=1.0))  # below any transfer price
+    assert _partner_seats(sim, "UA") == 0
+    assert any(
+        m.payload.get("reason", "").startswith("economy price cap")
+        for m in sim.bus.events_since(0)
+        if m.type.value == "REJECT"
+    )
+
+
+def test_economy_seat_cap_zero_blocks_the_partner_entirely():
+    sim = _run(protocol=ProtocolConfig(economy_seat_cap=0))
+    assert _partner_seats(sim, "UA") == 0
+    assert sim.metrics["hard_constraint_violations"] == 0

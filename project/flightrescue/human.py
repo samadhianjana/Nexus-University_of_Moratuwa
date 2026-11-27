@@ -16,7 +16,7 @@ class ApprovalRequest:
     reason: str
     options: list[dict]
     hold_id: str | None = None
-    status: str = "pending"  # pending | approved | rejected
+    status: str = "pending"  # pending | approved | rejected | modified
     decided_by: str | None = None
     note: str = ""
     context: dict = field(default_factory=dict)

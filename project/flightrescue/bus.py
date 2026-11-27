@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import threading
 from pathlib import Path
 from typing import Callable
@@ -11,9 +12,30 @@ from .messages import Message
 Subscriber = Callable[[Message], None]
 
 
+class NetworkModel:
+    """Simulated unreliable network between the coordinator and the agents.
+
+    Seeded, so the same run always loses and delays the same messages. Latency is logical
+    time (it advances `EventBus.clock`) and never sleeps.
+    """
+
+    def __init__(self, loss_probability: float = 0.0, delay_seconds: float = 0.0, seed: int = 0) -> None:
+        self.loss_probability = loss_probability
+        self.delay_seconds = delay_seconds
+        self._rng = random.Random(seed)
+
+    def transmit(self) -> tuple[bool, float]:
+        """Return (delivered, latency_seconds) for one message."""
+        lost = self.loss_probability > 0 and self._rng.random() < self.loss_probability
+        latency = self.delay_seconds * self._rng.uniform(0.5, 1.5) if self.delay_seconds > 0 else 0.0
+        return (not lost, latency)
+
+
 class EventBus:
-    def __init__(self, run_id: str, trace_path: Path | None = None) -> None:
+    def __init__(self, run_id: str, trace_path: Path | None = None, network: NetworkModel | None = None) -> None:
         self.run_id = run_id
+        self.network = network or NetworkModel()
+        self.clock = 0.0  # logical seconds spent waiting on the network
         self._events: list[Message] = []
         self._subscribers: list[Subscriber] = []
         self._lock = threading.Lock()
@@ -36,6 +58,9 @@ class EventBus:
         for fn in list(self._subscribers):
             fn(msg)
         return msg
+
+    def advance(self, seconds: float) -> None:
+        self.clock += seconds
 
     def events_since(self, seq: int) -> list[Message]:
         with self._lock:

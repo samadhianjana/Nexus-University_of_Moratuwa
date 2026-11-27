@@ -8,15 +8,16 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import __version__
-from ..config import PRESET_WEIGHTS, ObjectiveWeights
+from ..config import PRESET_WEIGHTS, ObjectiveWeights, ProtocolConfig
 from ..db import get_db
 from ..simulation import RunOptions, Simulation
 
@@ -38,13 +39,28 @@ class RunRequest(BaseModel):
     passengers: int = 90
     high_load: bool = False
     second_disruption: bool = False
+    cancellations: int = Field(1, ge=1, le=8)
     failed_airline: str | None = None
+    failed_airline_round: int = Field(1, ge=1)
+    failed_passenger_fraction: float = Field(0.0, ge=0.0, le=1.0)
+    seat_loss_events: int = Field(0, ge=0, le=8)
+    priority: Literal["default", "largest_first", "deadline_first", "fifo"] = "default"
+    economy_seat_cap: int | None = Field(None, ge=0)
+    economy_price_cap: float | None = Field(None, ge=0)
+    message_loss_probability: float = Field(0.0, ge=0.0, le=1.0)
+    message_delay_seconds: float = Field(0.0, ge=0.0)
     weights_preset: str = "passenger_first"
     weights: dict[str, float] | None = None
 
 
 class Decision(BaseModel):
     approve: bool
+    controller: str = "occ"
+    note: str = ""
+
+
+class Modification(BaseModel):
+    flight_ids: list[str]  # the controller's replacement itinerary, in flying order
     controller: str = "occ"
     note: str = ""
 
@@ -84,8 +100,19 @@ def start_run(req: RunRequest) -> dict:
             passengers=req.passengers,
             high_load=req.high_load,
             second_disruption=req.second_disruption,
+            cancellations=req.cancellations,
             failed_airline=req.failed_airline,
+            failed_airline_round=req.failed_airline_round,
+            seat_loss_events=req.seat_loss_events,
+            failed_passenger_fraction=req.failed_passenger_fraction,
             weights=weights,
+            protocol=ProtocolConfig(
+                priority=req.priority,
+                economy_seat_cap=req.economy_seat_cap,
+                economy_price_cap=req.economy_price_cap,
+                message_loss_probability=req.message_loss_probability,
+                message_delay_seconds=req.message_delay_seconds,
+            ),
         ),
         db=get_db(),
         source="api",
@@ -154,6 +181,24 @@ async def stream_events(run_id: str) -> StreamingResponse:
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
+@app.get("/api/runs/{run_id}/trace")
+def download_trace(run_id: str) -> Response:
+    """The run's full protocol message log as JSON Lines (one message per line), as a file download."""
+    sim = RUNS.get(run_id)
+    if sim is not None:
+        body = "".join(m.model_dump_json() + "\n" for m in sim.bus.events_since(0))
+    else:
+        path = _stored_run(run_id).get("trace_path")
+        if not path or not Path(path).is_file():
+            raise HTTPException(404, f"no trace was recorded for run {run_id}")
+        body = Path(path).read_text(encoding="utf-8")
+    return Response(
+        body,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{run_id}.jsonl"'},
+    )
+
+
 @app.get("/api/runs/{run_id}/approvals")
 def list_approvals(run_id: str) -> list[dict]:
     sim = RUNS.get(run_id)
@@ -172,6 +217,18 @@ def decide(run_id: str, approval_id: str, d: Decision) -> dict:
     if sim.status == "finished":
         sim.persist()  # record the decision and the updated assignment
     return {"ok": True}
+
+
+@app.post("/api/runs/{run_id}/approvals/{approval_id}/modify")
+def modify(run_id: str, approval_id: str, m: Modification) -> dict:
+    """Controller replaces the proposed plan. It is checked and committed like any other plan."""
+    sim = _get_run(run_id)
+    ok, message = sim.coordinator.modify(approval_id, m.flight_ids, m.controller, m.note)
+    if not ok:
+        raise HTTPException(409, message)
+    if sim.status == "finished":
+        sim.persist()
+    return {"ok": True, "message": message}
 
 
 @app.get("/api/benchmark")

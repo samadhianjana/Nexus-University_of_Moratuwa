@@ -24,6 +24,11 @@ class MessageType(str, Enum):
     ESCALATION = "ESCALATION"
     HUMAN_DECISION = "HUMAN_DECISION"
     AGENT_FAILURE = "AGENT_FAILURE"
+    TIMEOUT = "TIMEOUT"  # an agent did not answer in time (message lost or late)
+    RETRY = "RETRY"  # the coordinator re-sends a request after a timeout
+    AGENT_RECOVERED = "AGENT_RECOVERED"  # a suspected agent answered again
+    SEAT_LOSS = "SEAT_LOSS"  # inventory shrank during negotiation (e.g. aircraft swap)
+    PLAN_MODIFIED = "PLAN_MODIFIED"  # the controller replaced the proposed itinerary
     RUN_STARTED = "RUN_STARTED"
     RUN_FINISHED = "RUN_FINISHED"
 

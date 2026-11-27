@@ -8,6 +8,7 @@ passenger data and does not compute the operational answer by itself.
 from __future__ import annotations
 
 from collections import defaultdict
+from typing import Any, Callable
 
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
@@ -56,20 +57,33 @@ class RecoveryExchangeCoordinator(Agent):
         self.original_carrier = original_carrier
         self.assignments: dict[str, Assignment] = {}
         self._hold_by_pnr: dict[str, str] = {}
+        self._quotes: dict[str, Offer] = {}  # latest offer seen per flight (prices for controller changes)
+        self._not_before = 0  # earliest departure allowed in the current recovery
+        self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
+        # Hooks the simulator uses to inject events during negotiation.
+        self.on_round_start: Callable[[int], None] | None = None
+        self.on_round_end: Callable[[int], list[str]] | None = None  # returns PNRs whose plan was lost
 
     # ------------------------------------------------------------------ protocol
 
     def recover(self, pnrs: list[str], not_before: int) -> None:
         unresolved = list(pnrs)
+        self._not_before = not_before
         for round_no in range(1, self.protocol.max_rounds + 1):
-            if not unresolved:
-                break
-            progressed = self._run_round(round_no, unresolved, not_before)
+            if self.on_round_start:
+                self.on_round_start(round_no)
+            progressed = self._run_round(round_no, unresolved, not_before) if unresolved else False
+            lost = self.on_round_end(round_no) if self.on_round_end else []
+            if lost:  # plans destroyed mid-negotiation (e.g. seat loss): replan them in the next round
+                self.invalidate(lost)
+                unresolved += [p for p in lost if p not in unresolved]
             unresolved = [p for p in unresolved if p not in self.assignments]
-            if not progressed:
+            if not unresolved or (not progressed and not lost):
                 break
         for pnr in unresolved:
-            self.assignments[pnr] = Assignment(pnr, "stranded", note="no feasible offer within round limit")
+            unreachable = f"passenger:{pnr}" in self._suspected
+            note = "passenger agent unreachable" if unreachable else "no feasible offer within round limit"
+            self.assignments[pnr] = Assignment(pnr, "stranded", note=note)
 
     def _run_round(self, round_no: int, pnrs: list[str], not_before: int) -> bool:
         graph = build_flight_graph(self.flights.values())
@@ -94,11 +108,9 @@ class RecoveryExchangeCoordinator(Agent):
             owned = {fid: n for fid, n in demand.items() if airline.owns(fid)}
             if not owned:
                 continue
-            if airline.failed:
-                self.send(MessageType.AGENT_FAILURE, {"agent": airline.agent_id, "round": round_no})
-                continue
-            for o in airline.respond_to_call(owned):
+            for o in self._request_offers(airline, owned, round_no):
                 offers[o.flight_id] = o
+        self._quotes.update(offers)
 
         # Passenger agents bid on itineraries whose every leg is offered
         bids: dict[str, list[Itinerary]] = {}
@@ -116,7 +128,10 @@ class RecoveryExchangeCoordinator(Agent):
                             price=sum(offers[f.flight_id].transfer_price for f in legs),
                         )
                     )
-            bids[pnr] = agent.bid(its)
+            answered, ranked = self._call_agent(agent, lambda: agent.bid(its), round_no)
+            if not answered:
+                continue  # unreachable passenger agent: no bid, no assignment this round
+            bids[pnr] = ranked
             if agent.group.prefers_refund:
                 self.assignments[pnr] = Assignment(pnr, "refund", note="passenger chose refund")
 
@@ -125,6 +140,48 @@ class RecoveryExchangeCoordinator(Agent):
             if self._match(pnr, bids.get(pnr, []), not_before):
                 progressed = True
         return progressed or any(p in self.assignments for p in pnrs)
+
+    def _call_agent(self, agent: Agent, fn: Callable[[], Any], round_no: int) -> tuple[bool, Any]:
+        """Send one request to an agent over the simulated network, with timeouts and retries.
+
+        A request can be lost, or answered later than the timeout. Each failed attempt logs
+        TIMEOUT and (if attempts remain) RETRY. After the last attempt the agent is declared
+        failed and the round goes on without it. A suspected agent gets one probe per round
+        instead of a full retry cycle, and is trusted again as soon as it answers.
+        Returns (answered, result); `fn` runs only when the request reaches a working agent.
+        """
+        agent_id = agent.agent_id
+        attempts = 1 if agent_id in self._suspected else self.protocol.max_retries + 1
+        timeout = self.protocol.agent_timeout_seconds
+        reason = ""
+        for attempt in range(1, attempts + 1):
+            delivered, latency = self.bus.network.transmit()
+            if agent.failed:
+                reason = "no response"
+            elif not delivered:
+                reason = "message lost"
+            elif latency > timeout:
+                reason = f"reply took {latency:.1f}s, over the {timeout:.1f}s timeout"
+            else:
+                self.bus.advance(latency)
+                if agent_id in self._suspected:
+                    self._suspected.discard(agent_id)
+                    self.send(MessageType.AGENT_RECOVERED, {"agent": agent_id, "round": round_no})
+                return True, fn()
+            self.bus.advance(timeout)
+            self.send(MessageType.TIMEOUT, {"agent": agent_id, "round": round_no, "attempt": attempt, "reason": reason})
+            if attempt < attempts:
+                self.send(MessageType.RETRY, {"agent": agent_id, "round": round_no, "attempt": attempt + 1})
+        self._suspected.add(agent_id)
+        self.send(
+            MessageType.AGENT_FAILURE,
+            {"agent": agent_id, "round": round_no, "attempts": attempts, "reason": reason},
+        )
+        return False, None
+
+    def _request_offers(self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int) -> list[Offer]:
+        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned), round_no)
+        return offers if ok else []
 
     def _interline_ok(self, carrier: str) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
@@ -136,13 +193,45 @@ class RecoveryExchangeCoordinator(Agent):
         return self.verifier.interline.get((self.original_carrier, carrier), "none") != "none"
 
     def _priority_order(self, pnrs: list[str]) -> list[str]:
-        """TODO: make priority configurable and measure the outcome gap between classes."""
+        """Order in which groups get first pick of seats. Set by `ProtocolConfig.priority`."""
 
         def key(p: str):
             g = self.passengers[p].group
-            return (not g.accessibility, g.deadline is None, -g.size, p)
+            if self.protocol.priority == "largest_first":
+                return (-g.size, p)
+            if self.protocol.priority == "deadline_first":
+                return (g.deadline is None, g.deadline or 0, p)
+            if self.protocol.priority == "fifo":
+                return (p,)
+            return (not g.accessibility, g.deadline is None, -g.size, p)  # "default"
 
         return sorted(pnrs, key=key)
+
+    def _economy_block(self, group, it: Itinerary) -> str:
+        """Reason an itinerary breaks an "economy" interline agreement, or "" if it is fine.
+
+        Economy partners accept a limited volume at a limited price (both optional, off by default).
+        """
+        cap_seats = self.protocol.economy_seat_cap
+        cap_price = self.protocol.economy_price_cap
+        if cap_seats is None and cap_price is None:
+            return ""
+        for fid in it.flight_ids:
+            carrier = self.flights[fid].carrier
+            if carrier == self.original_carrier or self.verifier.interline.get((self.original_carrier, carrier)) != "economy":
+                continue
+            quote = self._quotes.get(fid)
+            if cap_price is not None and quote is not None and quote.transfer_price > cap_price:
+                return f"economy price cap: {carrier} {quote.transfer_price:.0f} > {cap_price:.0f}"
+            if cap_seats is not None:
+                used = sum(
+                    self.passengers[p].group.size
+                    for p, a in self.assignments.items()
+                    if a.status in ("rebooked", "pending_approval") and a.itinerary and carrier in a.itinerary.carriers
+                )
+                if used + group.size > cap_seats:
+                    return f"economy seat cap: {carrier} {used}+{group.size} > {cap_seats}"
+        return ""
 
     def _match(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
         group = self.passengers[pnr].group
@@ -150,6 +239,10 @@ class RecoveryExchangeCoordinator(Agent):
         options = sorted(ranked[: self.OPTIONS_PER_ROUND], key=lambda it: itinerary_cost(group, it, self.weights))
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
         for it in options:
+            blocked = self._economy_block(group, it)
+            if blocked:
+                self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": blocked})
+                continue
             self.send(MessageType.PROVISIONAL_MATCH, {"pnr": pnr, "flights": it.flight_ids, "price": it.price})
             needs_approval = it.price * group.size > self.protocol.human_approval_cost_threshold
             ttl = APPROVAL_HOLD_TTL if needs_approval else self.protocol.hold_ttl_seconds
@@ -216,7 +309,72 @@ class RecoveryExchangeCoordinator(Agent):
     # ------------------------------------------------------------------ replanning
 
     def invalidate(self, pnrs: list[str]) -> None:
-        """Forget assignments for passengers hit by a second disruption, so only they are replanned."""
+        """Forget assignments for passengers whose plan was lost, so only they are replanned."""
+        lost = set(pnrs)
+        for req in self.approvals.list("pending"):
+            if req.pnr in lost:  # the held seats are gone, so the controller can no longer approve it
+                req.status = "rejected"
+                req.decided_by = "system"
+                req.note = "superseded: plan lost during replanning"
+                self.send(MessageType.HUMAN_DECISION, req.to_dict())
         for pnr in pnrs:
             self.assignments.pop(pnr, None)
-            self._hold_by_pnr.pop(pnr, None)
+            hold_id = self._hold_by_pnr.pop(pnr, None)
+            if hold_id:
+                self.holds.release(hold_id)  # no-op if the seats were already released
+
+    def modify(
+        self, approval_id: str, flight_ids: list[str], controller: str = "occ", note: str = ""
+    ) -> tuple[bool, str]:
+        """Controller replaces the proposed itinerary with their own.
+
+        The new plan must pass the same hold and constraint checks as any other. The old hold is
+        released only once the new one is secured, so a bad change never strands the passenger.
+        Returns (ok, message).
+        """
+        req = self.approvals.get(approval_id)
+        if req is None or req.status != "pending":
+            return False, "approval not pending or not found"
+        group = self.passengers[req.pnr].group
+        legs = [self.flights.get(fid) for fid in flight_ids]
+        if not flight_ids or any(f is None for f in legs):
+            return False, "unknown flight in the new plan"
+        if any(fid not in self._quotes for fid in flight_ids):
+            return False, "no airline offer exists for one of those flights"
+        it = Itinerary(
+            pnr=req.pnr,
+            flight_ids=list(flight_ids),
+            arrival=legs[-1].arr,
+            carriers=[f.carrier for f in legs],
+            price=sum(self._quotes[fid].transfer_price for fid in flight_ids),
+        )
+        hold_id = self.holds.try_hold(req.pnr, [(fid, group.size) for fid in flight_ids], self.protocol.hold_ttl_seconds)
+        if hold_id is None:
+            return False, "not enough seats on the new plan"
+        committed = {p for p, a in self.assignments.items() if a.status == "rebooked" and p != req.pnr}
+        violations = self.verifier.check_itinerary(group, it, self.original_carrier, self._not_before, committed)
+        self.send(
+            MessageType.CONSTRAINT_CHECK,
+            {"pnr": req.pnr, "ok": not violations, "violations": [v.__dict__ for v in violations], "by": controller},
+        )
+        if violations:
+            self.holds.release(hold_id)
+            return False, "; ".join(f"{v.rule}: {v.detail}" for v in violations)
+        if req.hold_id:
+            self.holds.release(req.hold_id)
+        if not self.holds.commit(hold_id):
+            self.holds.release(hold_id)
+            return False, "hold expired before commit"
+        delay = max(0, it.arrival - group.scheduled_arrival)
+        old_flights = req.options[0]["flight_ids"] if req.options else []
+        req.status = "modified"
+        req.decided_by = controller
+        req.note = note
+        req.options = [it.to_dict()]
+        req.hold_id = hold_id
+        self.assignments[req.pnr] = Assignment(req.pnr, "rebooked", it, delay, note=f"modified by {controller}")
+        self._hold_by_pnr[req.pnr] = hold_id
+        self.send(MessageType.PLAN_MODIFIED, {"pnr": req.pnr, "from": old_flights, "to": it.flight_ids, "by": controller})
+        self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        self.send(MessageType.HUMAN_DECISION, req.to_dict())
+        return True, "plan modified and committed"

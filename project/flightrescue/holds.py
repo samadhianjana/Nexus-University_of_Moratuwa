@@ -113,3 +113,33 @@ class HoldStore:
                 (flight_id,),
             )
             return pnrs
+
+    def lose_seats(self, flight_id: str, seats: int) -> list[str]:
+        """Remove `seats` of inventory from a flight (e.g. an aircraft swap) during negotiation.
+
+        If the flight is then over-subscribed, the most recent holds and bookings are released
+        until it fits again (last in, first out). A hold is dropped whole, so every leg of the
+        affected itinerary is freed. Returns the PNRs that lost their plan.
+        """
+        with self._lock:
+            row = self._db.execute("SELECT available FROM seats WHERE flight_id=?", (flight_id,)).fetchone()
+            if row is None:
+                return []
+            self._db.execute(
+                "UPDATE seats SET available=? WHERE flight_id=?", (max(0, row[0] - max(0, seats)), flight_id)
+            )
+            bumped: list[str] = []
+            now = self._clock()
+            while self._free(flight_id, now) < 0:
+                victim = self._db.execute(
+                    """SELECT hold_id, pnr FROM holds
+                       WHERE flight_id=? AND (state='committed' OR (state='held' AND expires_at>?))
+                       ORDER BY rowid DESC LIMIT 1""",
+                    (flight_id, now),
+                ).fetchone()
+                if victim is None:
+                    break
+                self._db.execute("UPDATE holds SET state='released' WHERE hold_id=?", (victim[0],))
+                if victim[1] not in bumped:
+                    bumped.append(victim[1])
+            return bumped
