@@ -77,6 +77,8 @@ ABLATIONS: dict[str, dict] = {
     "flightrescue_no_negotiation": {"negotiation": False},
     "flightrescue_no_passengers": {"passenger_agents": False},
     "flightrescue_no_negotiation_no_passengers": {"negotiation": False, "passenger_agents": False},
+    # Without passenger agents nothing but the verifier stops a plan that breaks a deadline or a connection rule.
+    "flightrescue_no_verifier_no_passengers": {"verifier": False, "passenger_agents": False},
 }
 
 
@@ -158,10 +160,29 @@ def run_flightrescue(
         sim.resolve_approvals(approve=True)
     return {
         **sim.metrics,
+        "rule_violations": rule_violations(sim),
         "passengers_replanned": sim.coordinator.passengers_replanned,
         "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
         "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
     }
+
+
+def rule_violations(sim) -> int:
+    """Delivered plans that break a hard rule (deadline, connection time, interline, curfew, assisted travel),
+    re-checked after the run with a fresh verifier. Always 0 with the verifier on; the verifier ablation shows
+    what it prevents."""
+    from ..verifier import ConstraintVerifier
+
+    sc = sim.scenario
+    fresh = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection, curfews=sim.airport.curfews)
+    original = sc.flights[sc.disrupted_flight].carrier
+    not_before = sc.flights[sc.disrupted_flight].dep
+    bad = 0
+    for pnr, a in sim.coordinator.assignments.items():
+        if a.status == "rebooked" and a.itinerary:
+            found = fresh.check_itinerary(sc.groups[pnr], a.itinerary, original, not_before, set())
+            bad += any(v.rule not in ("cancelled_flight",) for v in found)
+    return bad
 
 
 def _network_free_seats(scenario) -> dict[str, int]:

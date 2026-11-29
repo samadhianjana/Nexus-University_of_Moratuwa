@@ -161,3 +161,11 @@ def test_inventory_revealed_is_lower_for_the_federated_system():
     central = run_method("single_agent", 0, sc)
     oracle = run_method("oracle", 0, sc)
     assert 0 < fr["inventory_revealed_pct"] < central["inventory_revealed_pct"] <= oracle["inventory_revealed_pct"] == 100.0
+
+
+def test_verifier_ablation_lets_rule_breaking_plans_through():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("prefs_strict", 90, True, options={"preferences": "strict"})
+    assert run_method("flightrescue", 1, sc)["rule_violations"] == 0
+    assert run_method("flightrescue_no_verifier_no_passengers", 1, sc)["rule_violations"] > 0
