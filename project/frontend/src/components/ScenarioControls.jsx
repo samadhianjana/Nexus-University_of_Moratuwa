@@ -1,16 +1,29 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 
-export default function ScenarioControls({ onStart }) {
+const INITIAL = {
+  seed: 42,
+  passengers: 90,
+  high_load: false,
+  data_source: "synthetic",
+  weights_preset: "passenger_first",
+  priority: "default",
+  cancellations: 1,
+  seat_loss_events: 0,
+  failed_airline: "",
+  failed_airline_round: 1,
+  failed_passengers_pct: 0,
+  message_loss_pct: 0,
+  message_delay_seconds: 0,
+  economy_seat_cap: "",
+  economy_price_cap: "",
+};
+
+const orNull = (v) => (v === "" || v == null ? null : Number(v));
+
+export default function ScenarioControls({ onStart, error }) {
   const [presets, setPresets] = useState({});
-  const [form, setForm] = useState({
-    seed: 42,
-    passengers: 90,
-    high_load: false,
-    second_disruption: false,
-    failed_airline: "",
-    weights_preset: "passenger_first",
-  });
+  const [form, setForm] = useState(INITIAL);
 
   useEffect(() => {
     api.weightPresets().then(setPresets).catch(() => {});
@@ -22,16 +35,38 @@ export default function ScenarioControls({ onStart }) {
   const submit = (e) => {
     e.preventDefault();
     onStart({
-      ...form,
       seed: Number(form.seed),
       passengers: Number(form.passengers),
+      high_load: form.high_load,
+      data_source: form.data_source,
+      weights_preset: form.weights_preset,
+      priority: form.priority,
+      cancellations: Number(form.cancellations),
+      seat_loss_events: Number(form.seat_loss_events),
       failed_airline: form.failed_airline || null,
+      failed_airline_round: Number(form.failed_airline_round),
+      failed_passenger_fraction: Number(form.failed_passengers_pct) / 100,
+      message_loss_probability: Number(form.message_loss_pct) / 100,
+      message_delay_seconds: Number(form.message_delay_seconds),
+      economy_seat_cap: orNull(form.economy_seat_cap),
+      economy_price_cap: orNull(form.economy_price_cap),
     });
   };
+
+  // Real flights have their own carriers; the failed-airline choices cover both data sources.
+  const carriers = form.data_source === "bts" ? ["UA", "AA", "AS"] : ["UA", "WN", "AA"];
 
   return (
     <form className="controls" onSubmit={submit}>
       <h2>Scenario</h2>
+      {error && <div className="error">{error}</div>}
+      <label>
+        Flight data
+        <select value={form.data_source} onChange={set("data_source")}>
+          <option value="synthetic">synthetic network</option>
+          <option value="bts">real BTS flights</option>
+        </select>
+      </label>
       <label>
         Seed <input type="number" value={form.seed} onChange={set("seed")} />
       </label>
@@ -53,23 +88,82 @@ export default function ScenarioControls({ onStart }) {
           ))}
         </select>
       </label>
-      <label>
-        Failed partner agent
-        <select value={form.failed_airline} onChange={set("failed_airline")}>
-          <option value="">none</option>
-          <option value="UA">UA</option>
-          <option value="WN">WN</option>
-        </select>
-      </label>
       <label className="check">
         <input type="checkbox" checked={form.high_load} onChange={set("high_load")} /> High-load network
       </label>
-      <label className="check">
-        <input type="checkbox" checked={form.second_disruption} onChange={set("second_disruption")} /> Second
-        disruption during recovery
-      </label>
+
+      <details>
+        <summary>Disruptions and failures</summary>
+        <label>
+          Flights cancelled
+          <select value={form.cancellations} onChange={set("cancellations")}>
+            {[1, 2, 4].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Flights losing seats
+          <select value={form.seat_loss_events} onChange={set("seat_loss_events")}>
+            {[0, 1, 2, 3].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Failed airline agent
+          <select value={form.failed_airline} onChange={set("failed_airline")}>
+            <option value="">none</option>
+            {carriers.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          ...goes silent in round
+          <select value={form.failed_airline_round} onChange={set("failed_airline_round")} disabled={!form.failed_airline}>
+            {[1, 2, 3].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Silent passenger agents (%)
+          <input type="number" min="0" max="100" value={form.failed_passengers_pct} onChange={set("failed_passengers_pct")} />
+        </label>
+        <label>
+          Lost messages (%)
+          <input type="number" min="0" max="100" value={form.message_loss_pct} onChange={set("message_loss_pct")} />
+        </label>
+        <label>
+          Message delay (s)
+          <input type="number" min="0" step="0.5" value={form.message_delay_seconds} onChange={set("message_delay_seconds")} />
+        </label>
+      </details>
+
+      <details>
+        <summary>Rules</summary>
+        <label>
+          Who picks seats first
+          <select value={form.priority} onChange={set("priority")}>
+            <option value="default">accessibility, deadline, size</option>
+            <option value="largest_first">largest group</option>
+            <option value="deadline_first">earliest deadline</option>
+            <option value="fifo">booking order</option>
+          </select>
+        </label>
+        <label>
+          Economy partner seat cap
+          <input type="number" min="0" placeholder="no cap" value={form.economy_seat_cap} onChange={set("economy_seat_cap")} />
+        </label>
+        <label>
+          Economy partner price cap
+          <input type="number" min="0" placeholder="no cap" value={form.economy_price_cap} onChange={set("economy_price_cap")} />
+        </label>
+      </details>
+
       <button type="submit" className="primary">
-        Cancel AA100 ORD→SFO and recover
+        Cancel the flight and recover
       </button>
     </form>
   );

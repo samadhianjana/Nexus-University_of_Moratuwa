@@ -245,7 +245,15 @@ class Database:
     def save_benchmark(self, benchmark_id: str, rows: list[dict], passengers: int, scenario: str = "base") -> None:
         now = time.time()
         data = [
-            (benchmark_id, now, r["method"], r["seed"], passengers, scenario, _dumps({k: v for k, v in r.items() if k not in ("method", "seed")}))
+            (
+                benchmark_id,
+                now,
+                r["method"],
+                r["seed"],
+                r.get("passengers", passengers),
+                r.get("scenario", scenario),
+                _dumps({k: v for k, v in r.items() if k not in ("method", "seed", "scenario", "passengers")}),
+            )
             for r in rows
         ]
         with self._lock:
@@ -259,9 +267,12 @@ class Database:
     def latest_benchmark(self) -> list[dict]:
         rows = self._query(
             "SELECT * FROM benchmark_results WHERE benchmark_id = "
-            "(SELECT benchmark_id FROM benchmark_results ORDER BY created_at DESC LIMIT 1) ORDER BY id"
+            "(SELECT benchmark_id FROM benchmark_results ORDER BY created_at DESC, id DESC LIMIT 1) ORDER BY id"
         )
-        return [{"method": r["method"], "seed": r["seed"], **_loads(r["metrics"])} for r in rows]
+        return [
+            {"method": r["method"], "seed": r["seed"], "scenario": r["scenario"], "passengers": r["passengers"], **_loads(r["metrics"])}
+            for r in rows
+        ]
 
 
 _db: Database | None = None

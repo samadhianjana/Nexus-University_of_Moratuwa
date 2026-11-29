@@ -168,3 +168,45 @@ def test_run_accepts_priority_and_economy_options():
     assert client.post("/api/runs", json={"priority": "random"}).status_code == 422
     assert client.post("/api/runs", json={"failed_passenger_fraction": 1.5}).status_code == 422
     assert client.post("/api/runs", json={"economy_seat_cap": -1}).status_code == 422
+
+
+def test_latest_benchmark_returns_scenarios_and_comparisons():
+    from flightrescue.db import get_db
+    from flightrescue.evaluation import runner
+
+    runner.run_matrix([0, 1, 2], [runner.Scenario("small_normal", 30)], db=get_db())
+    body = client.get("/api/benchmark/latest").json()
+    assert {"rows", "summary", "by_scenario", "comparisons"} <= set(body)
+    assert "oracle" in body["summary"] and set(body["summary"]["oracle"]) == {"mean", "ci_low", "ci_high", "n"}
+    assert "small_normal" in body["by_scenario"] and "small_normal" in body["comparisons"]
+    assert all(r["scenario"] == "small_normal" for r in body["rows"])
+
+
+def test_quick_benchmark_endpoint_includes_every_method():
+    body = client.get("/api/benchmark?seeds=2&passengers=30").json()
+    assert {"flightrescue", "fifo", "single_agent", "oracle", "stale_central"} <= set(body["summary"])
+
+
+def test_run_on_real_flights_through_the_api(tmp_path, monkeypatch):
+    from sample_data import write_bts_csv
+
+    from flightrescue.data import loaders
+
+    monkeypatch.setattr(loaders, "PROCESSED_DATA_DIR", tmp_path / "cache")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_PATH", write_bts_csv(tmp_path / "bts.csv"))
+    monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
+    run_id = client.post("/api/runs", json={"seed": 1, "passengers": 30, "data_source": "bts"}).json()["run_id"]
+    body = _wait(run_id)
+    assert body["status"] == "finished" and body["metrics"]["hard_constraint_violations"] == 0
+    assert body["options"]["data_source"] == "bts"
+    assert client.post("/api/runs", json={"data_source": "faa"}).status_code == 422
+
+
+def test_run_on_real_flights_without_the_data_fails_cleanly(tmp_path, monkeypatch):
+    from flightrescue.data import loaders
+
+    monkeypatch.setattr(loaders, "PROCESSED_DATA_DIR", tmp_path / "empty")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_PATH", tmp_path / "missing.csv")
+    monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
+    r = client.post("/api/runs", json={"seed": 1, "passengers": 30, "data_source": "bts"})
+    assert r.status_code == 400 and "data/README.md" in r.json()["detail"]

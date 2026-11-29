@@ -1,16 +1,49 @@
-"""Single AI agent with tools (required single-agent comparison).
+"""Single-agent baseline: one planner that sees all inventory and plans alone, with no negotiation.
 
-One agent with central information calls routing and optimiser tools
-(e.g. `candidate_itineraries`, `oracle.solve`) to produce a plan.
+It calls the same tools the federated system uses (the flight graph, the constraint rules, the
+objective J(R)) but decides everything itself: it takes the groups in priority order and gives each the
+itinerary with the lowest J(R) that still has seats. It never asks an airline, never holds seats and
+never revisits a decision, so it shows what centralised planning achieves without the federation.
 
-TODO: implement the tool-calling loop. Any LLM provider and model used must be
-listed in docs/PROJECT_DETAILS.md, and API keys are read from the environment only.
+This version is deterministic and uses no language model. Swapping the greedy choice for an LLM that
+calls these tools would only change `choose`; any model used must then be listed in
+docs/PROJECT_DETAILS.md, with its key read from the environment.
 """
 
 from __future__ import annotations
 
+from ..config import ObjectiveWeights
 from ..data.generator import Scenario
+from ..models import Assignment, Itinerary, PassengerGroup
+from ..objective import itinerary_cost
+from .common import Planner, free_seats
 
 
-def solve(sc: Scenario) -> dict:
-    raise NotImplementedError("Single-agent baseline not implemented yet")
+def priority_key(g: PassengerGroup):
+    """Assisted groups first, then groups with a deadline, then larger groups (the coordinator's default)."""
+    return (not g.accessibility, g.deadline is None, -g.size, g.pnr)
+
+
+def choose(group: PassengerGroup, options: list[Itinerary], free: dict[str, int], weights: ObjectiveWeights) -> Itinerary | None:
+    """The tool-using decision: lowest J(R) among the options that still have seats."""
+    fits = [it for it in options if all(free[f] >= group.size for f in it.flight_ids)]
+    return min(fits, key=lambda it: (itinerary_cost(group, it, weights), it.arrival, it.flight_ids), default=None)
+
+
+def solve(sc: Scenario, weights: ObjectiveWeights | None = None) -> dict:
+    w = weights or ObjectiveWeights()
+    planner = Planner(sc)
+    free = free_seats(sc)
+    assignments: dict[str, Assignment] = {}
+    for g in sorted(sc.groups.values(), key=priority_key):
+        if g.prefers_refund:
+            assignments[g.pnr] = Assignment(g.pnr, "refund")
+            continue
+        it = choose(g, planner.options(g), free, w)
+        if it is None:
+            assignments[g.pnr] = Assignment(g.pnr, "stranded")
+            continue
+        for f in it.flight_ids:
+            free[f] -= g.size
+        assignments[g.pnr] = planner.rebooked(g, it)
+    return planner.metrics(assignments)

@@ -107,6 +107,49 @@ after building a `Simulation` and before `run()`:
 - `passenger_agents=False`: no passenger preferences. Every offered itinerary is accepted, ranked by arrival
   time, and nobody takes a refund. The verifier still enforces hard limits.
 
+## Comparison systems and evaluation
+
+Every method is given the same `Scenario` and the same hard rules (interline permission, connection times,
+deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored with the same metrics.
+
+| Method | What it is |
+|---|---|
+| `flightrescue` | The federated system: airline, passenger and airport agents negotiating through the coordinator |
+| `fifo` | Central, booking-reference order, earliest legal itinerary that still has seats |
+| `single_agent` | One planner that sees all inventory and plans alone with no negotiation: groups in priority order, each given the legal itinerary with the lowest J(R). Deterministic; it uses no language model |
+| `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound. Started from a greedy plan, so a short time limit never returns nothing |
+| `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, about 1% of capacity per minute) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
+| `flightrescue_no_negotiation`, `_no_passengers`, `_no_negotiation_no_passengers` | Ablations: airlines post every free seat at the base price; passenger agents express no preferences and nobody opts for a refund |
+
+**Scenarios.** Size scenarios (30, 90, 250 and 500 passengers, normal and high load) run every method.
+Stress scenarios (2 or 4 cancellations, seat loss, 20% lost messages, 3 s message delay, a failed airline) only
+exist inside the federated simulation, so they run the federated system and its ablations. The same matrix can
+run on real flights with `--data-source bts`.
+
+**Controller in batch runs.** Plans above the cost threshold wait for a human. A batch run has no human, so the
+benchmark uses a simulated controller that approves them (`--no-auto-approve` turns this off; those passengers
+then count as unrecovered). Without it the federated system looked several points worse on high-load runs we tried (94.7% against 100% over four seeds at 90 passengers).
+
+**Statistics.** Methods are compared on the same seeds, so differences are paired: mean difference with a
+paired bootstrap 95% interval, a paired permutation (sign-flip) test (exact up to 16 seeds), and Holm correction
+across the comparisons. With few seeds the smallest possible p-value is large (4 seeds: 0.125), so use 30.
+`python main.py report` writes the tables (Markdown, CSV) and figures (PNG) from the stored results.
+
+## Data
+
+| Source | Used for |
+|---|---|
+| BTS On-Time Performance (one operating day) | Real flights: carriers, schedules and distances for one route (default ORD to SFO) |
+| BTS O&D Survey, DB1BMarket | Party sizes (passengers per record, capped at 6) and each carrier's median fare, from which the base transfer price is set (60% of the fare, clipped to $100 to $450) |
+| OurAirports | Airport names and positions |
+| Synthetic | Seat inventory and load, passenger attributes, airline reserve, interline agreements. The toy network is the default |
+
+BTS times are local to each airport, so they are put on one timeline using each airport's offset, measured from
+the data (arrival minus departure minus scheduled elapsed time). The network is the route's nonstop flights plus
+one-stop options through up to three hubs that add at most 30% to the nonstop distance, for the three busiest
+carriers on the route. Raw files are large, so each loader streams them once into a small cached slice in
+`project/data/processed/`. Download steps are in `project/data/README.md`.
+
 ## Technical stack
 
 | Component | Choice |
@@ -119,7 +162,8 @@ after building a `Simulation` and before `run()`:
 | Interface | JavaScript: React (Vite) with Plotly.js, served by FastAPI |
 | Live updates | Server-Sent Events |
 | Logging | Structured JSONL traces in `project/runs/` |
-| Data | BTS On-Time Performance, BTS O&D Survey, OurAirports, synthetic generator |
+| Data | BTS On-Time Performance (real flights), BTS O&D Survey DB1BMarket (party sizes, fares), OurAirports, synthetic generator |
+| Statistics and report | NumPy (bootstrap, permutation tests), matplotlib (report figures) |
 
 ## API
 
@@ -127,7 +171,7 @@ after building a `Simulation` and before `run()`:
 |---|---|---|
 | GET | `/api/health` | Health check |
 | GET | `/api/weights/presets` | Objective weight presets |
-| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, seat loss, failed airline or passengers, message loss and delay, priority, economy caps, weights) |
+| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, seat loss, failed airline or passengers, message loss and delay, priority, economy caps, data source, weights) |
 | GET | `/api/runs` | Run history (from the database) |
 | GET | `/api/runs/{id}` | Status, metrics and assignments (live, or from the database) |
 | DELETE | `/api/runs/{id}` | Delete a stored run |
@@ -137,27 +181,37 @@ after building a `Simulation` and before `run()`:
 | POST | `/api/runs/{id}/approvals/{approval_id}/modify` | Replace the proposed plan with the controller's own flights (checked and committed, or refused with the reason) |
 | GET | `/api/runs/{id}/trace` | Download the run's full message log as JSON Lines |
 | GET | `/api/benchmark` | Quick benchmark over a few seeds (stored) |
-| GET | `/api/benchmark/latest` | Most recent stored benchmark |
+| GET | `/api/benchmark/latest` | Most recent stored benchmark: rows, a summary for the default scenario, a summary per scenario, and paired comparisons with p-values |
 
 ## Third-party libraries, data and AI tools
 
 All third-party resources used in the project are listed here, as the submission guidelines require.
 
-**Python:** FastAPI, Uvicorn, Pydantic, python-dotenv, NetworkX, Google OR-Tools, NumPy, pandas, SciPy, pytest, HTTPX.
+**Python:** FastAPI, Uvicorn, Pydantic, python-dotenv, NetworkX, Google OR-Tools, NumPy, pandas, SciPy, matplotlib, pytest, HTTPX.
 
 **JavaScript:** React, React DOM, Vite, @vitejs/plugin-react, Plotly.js.
 
-**Data:** BTS On-Time Performance, BTS Origin and Destination Survey (DB1B/DB1C), OurAirports open data.
+**Data:** BTS On-Time Performance, BTS Origin and Destination Survey (DB1BMarket), OurAirports open data. Public US government and open data; no personal data. Raw files are not committed.
 
-**AI models and services:** none in the running system yet. *(List any LLM used for policy interpretation or explanations here.)*
+**AI models and services:** none in the running system. The single-agent baseline is a deterministic planner, not a language model.
 
 **AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests, and to help write the agent decision logic (airline CP-SAT model,
 passenger utility and group splitting, airport constraints, class fairness, policy rules, ablation switches)
-and its tests.
+and its tests, and to help write the oracle, stale-data and single-agent baselines, the statistics, the benchmark
+runner, the report plots, the real-data loaders and the dashboard changes, with their tests.
 
 ## Limitations and ethics
 
-- Inventories, agreements and passenger attributes are synthetic; results describe simulated behaviour only.
+- Seat inventory, load factors, passenger attributes, airline reserves and interline agreements are synthetic,
+  even on real flights (BTS has no seat data: capacity follows stage length). Results describe simulated behaviour only.
+- The O&D Survey is a 10% ticket sample from one quarter; "passengers per record" is used as a stand-in for
+  party size, and fares are one-way market fares, not interline settlement prices.
+- The oracle is an upper bound on the linear terms of J(R); it does not model fairness. The stale-data baseline's
+  staleness (1% of capacity sold per minute) and hidden share are modelling assumptions, and its result depends on them.
+- Stress scenarios (extra cancellations, seat loss, message faults, failed agents) exist only in the federated
+  simulation, so the baselines are not compared on them.
+- Group splitting is implemented on the agent side (`propose_split`) but the coordinator does not use it yet, so
+  no group is split in a run.
 - The system gives recommendations and policy checks. It is not a legal compliance tool or a booking authority.
 - Priority rules can produce unfair outcomes; priority is configurable and the gap between classes is measured.
 - Only synthetic identifiers are used. No names, contact details, passport numbers or payment data.

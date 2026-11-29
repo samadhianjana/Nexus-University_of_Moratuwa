@@ -35,4 +35,15 @@ def test_benchmark_results_round_trip(tmp_path):
     rows = [{"method": "fifo", "seed": 0, "recovered_pct": 90.0}, {"method": "flightrescue", "seed": 0, "recovered_pct": 97.5}]
     db.save_benchmark("old", [{"method": "fifo", "seed": 9, "recovered_pct": 1.0}], 90)
     db.save_benchmark("new", rows, 90)
-    assert db.latest_benchmark() == rows
+    assert db.latest_benchmark() == [{**r, "scenario": "base", "passengers": 90} for r in rows]
+
+
+def test_latest_benchmark_is_the_last_saved_even_when_the_clock_does_not_move(tmp_path, monkeypatch):
+    from flightrescue import db as db_module
+
+    monkeypatch.setattr(db_module.time, "time", lambda: 1000.0)  # a coarse clock: every save gets the same stamp
+    db = Database(tmp_path / "tie.db")
+    db.save_benchmark("old", [{"method": "fifo", "seed": 9, "recovered_pct": 1.0}], 90)
+    new = [{"method": "fifo", "seed": 0, "recovered_pct": 90.0}, {"method": "flightrescue", "seed": 0, "recovered_pct": 97.5}]
+    db.save_benchmark("new", new, 90)
+    assert db.latest_benchmark() == [{**r, "scenario": "base", "passengers": 90} for r in new]

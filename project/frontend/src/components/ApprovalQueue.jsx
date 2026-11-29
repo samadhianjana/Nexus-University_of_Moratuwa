@@ -4,6 +4,7 @@ import { api } from "../api.js";
 export default function ApprovalQueue({ runId, onDecision }) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState(null);
+  const [edits, setEdits] = useState({}); // approval id -> flights typed by the controller
 
   const load = () => runId && api.approvals(runId).then(setItems).catch((e) => setError(String(e)));
   useEffect(() => {
@@ -11,7 +12,26 @@ export default function ApprovalQueue({ runId, onDecision }) {
   }, [runId]);
 
   const decide = async (id, approve) => {
-    await api.decide(runId, id, approve);
+    setError(null);
+    try {
+      await api.decide(runId, id, approve);
+    } catch (e) {
+      setError(e.message);
+    }
+    await load();
+    onDecision?.();
+  };
+
+  // The controller replaces the proposed plan; the backend checks seats and rules and says why if it refuses.
+  const modify = async (id) => {
+    setError(null);
+    const flights = (edits[id] || "").split(/[\s,>→]+/).filter(Boolean);
+    try {
+      await api.modify(runId, id, flights);
+      setEdits({ ...edits, [id]: "" });
+    } catch (e) {
+      setError(`Plan not changed: ${e.message}`);
+    }
     await load();
     onDecision?.();
   };
@@ -51,6 +71,17 @@ export default function ApprovalQueue({ runId, onDecision }) {
                       Approve
                     </button>{" "}
                     <button onClick={() => decide(a.approval_id, false)}>Reject</button>
+                    <div className="modify">
+                      <input
+                        placeholder="other flights, e.g. UA201, UA305"
+                        value={edits[a.approval_id] || ""}
+                        onChange={(e) => setEdits({ ...edits, [a.approval_id]: e.target.value })}
+                        aria-label={`replacement flights for ${a.approval_id}`}
+                      />
+                      <button onClick={() => modify(a.approval_id)} disabled={!(edits[a.approval_id] || "").trim()}>
+                        Modify
+                      </button>
+                    </div>
                   </>
                 )}
               </td>

@@ -15,7 +15,7 @@ from .agents import (
 )
 from .bus import EventBus, NetworkModel
 from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import CARRIERS, Scenario, generate_scenario
+from .data.generator import Scenario, generate_scenario
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -29,6 +29,7 @@ class RunOptions:
     seed: int = 42
     passengers: int = 90
     high_load: bool = False
+    data_source: str = "synthetic"  # "bts": real BTS flights (see data/README.md)
     second_disruption: bool = False  # same as cancellations=2
     cancellations: int = 1  # flights cancelled in total: the original, then the busiest rebooked flights
     failed_airline: str | None = None
@@ -48,7 +49,7 @@ class Simulation:
         self.status = "created"
         self.metrics: dict = {}
         self.db = db
-        self.scenario: Scenario = generate_scenario(opts.seed, opts.passengers, opts.high_load)
+        self.scenario: Scenario = generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source)
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
@@ -65,11 +66,11 @@ class Simulation:
         self.airport = AirportConnectionAgent(self.bus, sc.min_connection)
         self.airlines = {
             c: AirlineInventoryAgent(c, self.bus, sc.flights, self.holds, sc.airline_costs[c], opts.protocol.hold_ttl_seconds)
-            for c in CARRIERS
+            for c in sc.airline_costs  # the carriers of this scenario
         }
         if opts.failed_airline in self.airlines and opts.failed_airline_round <= 1:
             self.airlines[opts.failed_airline].failed = True
-        self.passengers = {p: PassengerCoalitionAgent(g, self.bus) for p, g in sc.groups.items()}
+        self.passengers = {p: PassengerCoalitionAgent(g, self.bus, schedule=sc.flights) for p, g in sc.groups.items()}
         if opts.failed_passenger_fraction > 0:
             pnrs = sorted(self.passengers)
             k = round(len(pnrs) * min(1.0, opts.failed_passenger_fraction))
@@ -169,6 +170,27 @@ class Simulation:
         for req in self.approvals.list():
             self.db.save_approval(self.run_id, req.to_dict())
 
+    def _compute_metrics(self) -> dict:
+        sc = self.scenario
+        return compute_metrics(
+            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
+        )
+
+    def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
+        """Decide every pending approval request, as a controller would, then recompute the metrics.
+
+        A batch run has no human to answer, so escalated plans would stay "pending" and count as
+        unrecovered. The benchmark calls this with approve=True. Returns the number decided.
+        """
+        decided = sum(
+            self.coordinator.decide(req.approval_id, approve, controller, "automatic decision")
+            for req in self.approvals.list("pending")
+        )
+        if decided:
+            self.metrics = self._compute_metrics()
+            self.persist()
+        return decided
+
     def _run(self) -> dict:
         sc = self.scenario
         disrupted = sc.flights[sc.disrupted_flight]
@@ -195,9 +217,7 @@ class Simulation:
             self.coordinator.invalidate(affected)
             self.coordinator.recover(affected, not_before=disrupted.dep)
 
-        self.metrics = compute_metrics(
-            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
-        )
+        self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))
         self.bus.close()
         if self.db is not None:
