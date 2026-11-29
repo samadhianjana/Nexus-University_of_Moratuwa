@@ -48,6 +48,7 @@ class Planner:
         self.passengers_rejected = 0  # passengers who rejected at least one proposed plan
         self.voucher_passengers = 0  # passengers who took an overnight plan for the standard voucher
         self.vouchers_paid = 0.0
+        self.voucher_by_pnr: dict[str, float] = {}  # compensation per seat included in a group's price
 
     def carrier_of(self, pnr: str) -> str:
         """The carrier the group was booked with; its interline agreements decide the group's partners."""
@@ -146,6 +147,7 @@ def with_passenger_confirmation(plan: PassengerPlanFn, contacts: int = 2) -> Pas
                             a, itinerary=dataclasses.replace(a.itinerary, price=a.itinerary.price + STANDARD_VOUCHER)
                         )
                         planner.voucher_passengers += g.size
+                        planner.voucher_by_pnr[pnr] = STANDARD_VOUCHER
                         planner.vouchers_paid += STANDARD_VOUCHER * g.size
                         ok = True
                 if ok:

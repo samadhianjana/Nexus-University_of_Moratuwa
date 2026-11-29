@@ -35,6 +35,7 @@ from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
 from ..simulation import RunOptions, Simulation
 from . import stats
+from .economics import airline_economics
 from .stress import PlanFn, StressEvents, run_central
 
 DEFAULT_SEEDS = list(range(30))
@@ -171,6 +172,7 @@ def run_flightrescue(
     )
     if ablation:
         apply_ablations(sim, **ablation)
+    initial_free = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
     sim.run()
     if auto_approve:
         sim.resolve_approvals(approve=True)
@@ -180,10 +182,21 @@ def run_flightrescue(
         "seats_sold_to_market": sim.seats_sold_to_market,
         "voucher_passengers": sim.coordinator.vouchers_paid()[0],
         "vouchers_paid": sim.coordinator.vouchers_paid()[1],
+        **airline_economics(sim.scenario, sim.coordinator.assignments, initial_free, _fr_voucher_per_seat(sim)),
         "passengers_replanned": sim.coordinator.passengers_replanned,
         "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
         "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
     }
+
+
+def _fr_voucher_per_seat(sim) -> dict[str, float]:
+    out = {}
+    for pnr, a in sim.coordinator.assignments.items():
+        if a.status == "rebooked" and a.itinerary:
+            ask = sim.coordinator.voucher_asks.get(pnr, {}).get(tuple(a.itinerary.flight_ids))
+            if ask is not None:
+                out[pnr] = ask / sim.scenario.groups[pnr].size
+    return out
 
 
 def rule_violations(sim) -> int:
@@ -238,6 +251,7 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     scenario = apply_preferences(
         generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source, hub_cancellations=sc.options.get("hub_cancellations", 1)), sc.options.get("preferences", "mixed")
     )
+    initial_free = {fid: f.seats_free for fid, f in scenario.flights.items()}
     assignments, planner = run_central(
         scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION
     )
@@ -252,6 +266,7 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     metrics["passengers_rejected_plan"] = planner.passengers_rejected
     metrics["voucher_passengers"] = planner.voucher_passengers
     metrics["vouchers_paid"] = round(planner.vouchers_paid, 2)
+    metrics.update(airline_economics(scenario, assignments, initial_free, planner.voucher_by_pnr))
     return metrics
 
 
