@@ -64,6 +64,7 @@ class RecoveryExchangeCoordinator(Agent):
         # so the exchange never places more than that on a flight in one round.
         self._offer_left: dict[str, int] = {}
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
+        self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
         # Hooks the simulator uses to inject events during negotiation.
@@ -189,7 +190,13 @@ class RecoveryExchangeCoordinator(Agent):
         return False, None
 
     def _request_offers(self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int) -> list[Offer]:
-        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned), round_no)
+        # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so it
+        # may release reserve seats at a premium (an airline-side decision; the exchange never sees the reserve).
+        scarce = self.protocol.reserve_release and round_no > 1
+        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned, scarce=scarce), round_no)
+        if ok:
+            for o in offers:
+                self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
         return offers if ok else []
 
     def _interline_ok(self, carrier: str) -> bool:

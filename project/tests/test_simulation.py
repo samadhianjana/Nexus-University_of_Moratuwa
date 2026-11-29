@@ -385,8 +385,14 @@ def test_the_exchange_never_places_more_seats_than_an_airline_offered_in_a_round
 
 
 def test_airline_reserves_are_never_booked_by_the_exchange():
+    # With reserve release off, offers bind and reserves stay with the airline (regression test for the
+    # non-binding offers bug). With it on, see test_reserve_seats_are_released_only_under_scarcity.
+    from flightrescue.config import ProtocolConfig
+
     for seed in range(3):
-        sim = Simulation(RunOptions(seed=seed, passengers=90, high_load=True, write_trace=False))
+        sim = Simulation(
+            RunOptions(seed=seed, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(reserve_release=False))
+        )
         before = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
         sim.run()
         sim.resolve_approvals(True)
@@ -407,3 +413,42 @@ def test_lost_plans_are_counted_as_replanned_passengers():
     quiet = Simulation(RunOptions(seed=0, passengers=90, write_trace=False))
     quiet.run()
     assert quiet.coordinator.passengers_replanned == 0
+
+
+def test_reserve_seats_are_released_only_under_scarcity_and_never_overbook():
+    from flightrescue.agents.airline import RESERVE_PREMIUM
+
+    released = 0
+    for seed in range(3):
+        sim = Simulation(RunOptions(seed=seed, passengers=90, high_load=True, write_trace=False))
+        before = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
+        sim.run()
+        sim.resolve_approvals(True)
+        released += sum(a.reserve_seats_released for a in sim.airlines.values())
+        used: Counter = Counter()
+        for a in sim.coordinator.assignments.values():
+            if a.status == "rebooked":
+                for f in a.itinerary.flight_ids:
+                    used[f] += sim.scenario.groups[a.pnr].size
+        for fid, n in used.items():
+            assert n <= before[fid], (seed, fid, n, before[fid])  # reserves are real seats: never more than free
+        assert sim.metrics["hard_constraint_violations"] == 0
+    assert released > 0  # high load: airlines do sell some reserve seats at the premium
+    assert RESERVE_PREMIUM > 1.3  # dearer than any normal price level
+
+
+def test_reserves_are_not_released_on_a_normal_call():
+    from flightrescue.agents.airline import AirlineInventoryAgent
+    from flightrescue.bus import EventBus
+    from flightrescue.holds import HoldStore
+    from flightrescue.models import Flight
+
+    flights = {"AA1": Flight("AA1", "AA", "ORD", "SFO", 600, 870, 100, 96)}  # 4 free, all in reserve
+    holds = HoldStore()
+    for f in flights.values():
+        holds.register_flight(f.flight_id, f.seats_free)
+    costs = {"base_transfer_price": 200.0, "reserve_seats": 4}
+    agent = AirlineInventoryAgent("AA", EventBus("t"), flights, holds, costs, 45.0)
+    assert agent.respond_to_call({"AA1": 4}) == []
+    scarce = agent.respond_to_call({"AA1": 4}, scarce=True)
+    assert scarce and scarce[0].seats <= 4 and scarce[0].transfer_price >= 200.0 * 1.6 - 1e-6
