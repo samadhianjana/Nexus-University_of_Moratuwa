@@ -7,6 +7,7 @@ passenger data and does not compute the operational answer by itself.
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from typing import Any, Callable
 
@@ -65,6 +66,7 @@ class RecoveryExchangeCoordinator(Agent):
         self._offer_left: dict[str, int] = {}
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
+        self.voucher_asks: dict[str, dict[tuple[str, ...], float]] = {}  # pnr -> itinerary -> compensation asked
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
         # Hooks the simulator uses to inject events during negotiation.
@@ -122,6 +124,7 @@ class RecoveryExchangeCoordinator(Agent):
 
         # Passenger agents bid on itineraries whose every leg is offered
         bids: dict[str, list[Itinerary]] = {}
+        offered: dict[str, list[Itinerary]] = {}
         for pnr in pnrs:
             agent = self.passengers[pnr]
             its = []
@@ -140,9 +143,12 @@ class RecoveryExchangeCoordinator(Agent):
             if not answered:
                 continue  # unreachable passenger agent: no bid, no assignment this round
             bids[pnr] = ranked
+            offered[pnr] = its
             if agent.active and agent.group.prefers_refund:  # passenger agents off: no preferences, no refunds
                 self.assignments[pnr] = Assignment(pnr, "refund", note="passenger chose refund")
 
+        if self.protocol.vouchers:
+            self._voucher_bids(bids, offered)
         open_pnrs = [p for p in pnrs if p not in self.assignments]
         preferred = self._optimal_choices(open_pnrs, bids) if self.protocol.matching == "optimal" else {}
         progressed = False
@@ -260,6 +266,43 @@ class RecoveryExchangeCoordinator(Agent):
     def _use_offer(self, it: Itinerary, seats: int) -> None:
         for fid in it.flight_ids:
             self._offer_left[fid] -= seats
+
+    VOUCHER_OPTIONS = 3  # compensated itineraries a group may bid on
+
+    def _voucher_bids(self, bids: dict[str, list[Itinerary]], offered: dict[str, list[Itinerary]]) -> None:
+        """Groups that found nothing acceptable are asked what compensation would make them take an overnight
+        itinerary. Each ask is the passenger agent's own (private) price; it is added to the itinerary's price per
+        seat, so J(R), the cost metrics and the controller's threshold all see it."""
+        for pnr, ranked in bids.items():
+            if ranked or pnr in self.assignments:
+                continue
+            agent = self.passengers[pnr]
+            asks = [(it, agent.voucher_ask(it)) for it in offered.get(pnr, [])]
+            asks = sorted(((it, a) for it, a in asks if a is not None), key=lambda p: (p[1], p[0].arrival))
+            if not asks:
+                continue
+            size = agent.group.size
+            chosen = []
+            for it, ask in asks[: self.VOUCHER_OPTIONS]:
+                self.voucher_asks.setdefault(pnr, {})[tuple(it.flight_ids)] = ask
+                chosen.append(dataclasses.replace(it, price=round(it.price + ask / size, 2)))
+            bids[pnr] = chosen
+            self.send(
+                MessageType.PASSENGER_BID,
+                {"pnr": pnr, "size": size, "preferred": [i.flight_ids for i in chosen], "voucher": asks[0][1]},
+                "coordinator",
+            )
+
+    def vouchers_paid(self) -> tuple[int, float]:
+        """(passengers, total compensation) for the delivered plans that carry a voucher."""
+        pax, total = 0, 0.0
+        for pnr, a in self.assignments.items():
+            if a.status == "rebooked" and a.itinerary:
+                ask = self.voucher_asks.get(pnr, {}).get(tuple(a.itinerary.flight_ids))
+                if ask is not None:
+                    pax += self.passengers[pnr].group.size
+                    total += ask
+        return pax, round(total, 2)
 
     MATCH_OPTIONS = 12  # bids per group considered by the round's assignment model
     MATCH_TIME_LIMIT = 2.0

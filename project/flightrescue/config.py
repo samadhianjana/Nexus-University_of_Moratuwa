@@ -86,6 +86,9 @@ class ProtocolConfig:
     # If the exchange's coordinator goes down, another party (any airline) takes over after this long: the
     # protocol state lives in the seat holds and the message log, not in one central system.
     failover_minutes: float = 2.0
+    # Groups with no acceptable offer may be offered an overnight itinerary with compensation: the passenger
+    # agent states its private ask, which is added to the plan's cost (the controller sees it). False: no vouchers.
+    vouchers: bool = True
 
 
 @dataclass

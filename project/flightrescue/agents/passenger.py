@@ -28,6 +28,10 @@ ELITE_RISK_FACTOR = 1.5
 # Assisted travellers need this much time between legs (their own requirement; the
 # verifier separately enforces the airport's minimum connection time plus a buffer).
 ASSISTED_MIN_CONNECTION = 90
+# Compensation for an overnight arrival the group would otherwise refuse: hotel and meals plus the group's own
+# value of the lost evening. Private: only the passenger agent knows its ask.
+VOUCHER_BASE = 100.0  # per passenger
+VOUCHER_PER_DELAY_COST = 50.0  # per passenger, per unit of delay_cost_per_min
 
 
 class PassengerCoalitionAgent(Agent):
@@ -108,6 +112,18 @@ class PassengerCoalitionAgent(Agent):
         else:
             self.send(MessageType.REJECT, {"pnr": self.group.pnr, "reason": "no acceptable offer"}, "coordinator")
         return ranked
+
+    def voucher_ask(self, it: Itinerary) -> float | None:
+        """The compensation (for the whole group) this group asks to take an itinerary it would otherwise refuse
+        only because it arrives overnight, or None. Deadlines and assisted-travel limits are never traded for
+        money, and an assisted group is never asked. The ask comes from the group's private delay cost."""
+        g = self.group
+        if not self.active or g.prefers_refund or g.accessibility:
+            return None
+        ok, reason = self.acceptable(it)
+        if ok or reason != "overnight not acceptable":
+            return None
+        return round(g.size * (VOUCHER_BASE + VOUCHER_PER_DELAY_COST * g.delay_cost_per_min), 2)
 
     # ------------------------------------------------------------------ group splitting
 

@@ -46,6 +46,8 @@ class Planner:
         self.public = False
         self.banned: dict[str, set[tuple[str, ...]]] = defaultdict(set)
         self.passengers_rejected = 0  # passengers who rejected at least one proposed plan
+        self.voucher_passengers = 0  # passengers who took an overnight plan for the standard voucher
+        self.vouchers_paid = 0.0
 
     def carrier_of(self, pnr: str) -> str:
         """The carrier the group was booked with; its interline agreements decide the group's partners."""
@@ -92,6 +94,7 @@ class Planner:
 # What a central planner can read in a booking record: party size, route, the original flight and its arrival,
 # assistance requests (SSR codes) and status tier. Deadlines, overnight tolerance, delay cost and whether the
 # group would rather have a refund are private: only the passenger (or its agent) knows them.
+STANDARD_VOUCHER = 150.0  # per passenger: the fixed overnight compensation a central airline offers
 PRIVATE_FIELDS = {"deadline": None, "overnight_ok": True, "prefers_refund": False, "delay_cost_per_min": 1.0}
 PassengerPlanFn = Callable[[Scenario, "Planner", dict[str, int], Iterable[str] | None], dict[str, Assignment]]
 
@@ -131,9 +134,20 @@ def with_passenger_confirmation(plan: PassengerPlanFn, contacts: int = 2) -> Pas
                 if a.status != "rebooked":
                     out[pnr] = a
                     continue
-                ok, reason = planner._agents[pnr].acceptable(a.itinerary)
+                agent = planner._agents[pnr]
+                ok, reason = agent.acceptable(a.itinerary)
                 if not ok and g.deadline is not None and a.itinerary.arrival > g.deadline:
                     ok, reason = False, "deadline"
+                if not ok:
+                    # the airline's standard overnight voucher: taken only if it covers the group's private ask
+                    ask = agent.voucher_ask(a.itinerary)
+                    if ask is not None and ask <= STANDARD_VOUCHER * g.size:
+                        a = dataclasses.replace(
+                            a, itinerary=dataclasses.replace(a.itinerary, price=a.itinerary.price + STANDARD_VOUCHER)
+                        )
+                        planner.voucher_passengers += g.size
+                        planner.vouchers_paid += STANDARD_VOUCHER * g.size
+                        ok = True
                 if ok:
                     for f in a.itinerary.flight_ids:
                         left[f] = left.get(f, 0) - g.size

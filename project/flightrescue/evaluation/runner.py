@@ -178,6 +178,8 @@ def run_flightrescue(
         **sim.metrics,
         "rule_violations": rule_violations(sim),
         "seats_sold_to_market": sim.seats_sold_to_market,
+        "voucher_passengers": sim.coordinator.vouchers_paid()[0],
+        "vouchers_paid": sim.coordinator.vouchers_paid()[1],
         "passengers_replanned": sim.coordinator.passengers_replanned,
         "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
         "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
@@ -248,6 +250,8 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     metrics["inventory_revealed_pct"] = inventory_revealed_pct({f: n for f, n in view.items() if f not in hidden}, scenario)
     metrics["reserve_seats_released"] = 0
     metrics["passengers_rejected_plan"] = planner.passengers_rejected
+    metrics["voucher_passengers"] = planner.voucher_passengers
+    metrics["vouchers_paid"] = round(planner.vouchers_paid, 2)
     return metrics
 
 
