@@ -15,7 +15,7 @@ from .agents import (
 )
 from .bus import EventBus, NetworkModel
 from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import Scenario, apply_preferences, generate_scenario
+from .data.generator import Scenario, apply_preferences, disrupted_flights, generate_scenario, recovery_start
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -38,6 +38,7 @@ class RunOptions:
     seat_loss_events: int = 0  # busiest flights that lose inventory after round 1
     seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
     preferences: str = "mixed"  # passenger flexibility: "mixed", "strict" or "flexible" (data/generator.py)
+    hub_cancellations: int = 1  # flights of different carriers cancelled at once (a hub-wide disruption)
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
@@ -51,7 +52,10 @@ class Simulation:
         self.metrics: dict = {}
         self.db = db
         self.scenario: Scenario = apply_preferences(
-            generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source), opts.preferences
+            generate_scenario(
+                opts.seed, opts.passengers, opts.high_load, source=opts.data_source, hub_cancellations=opts.hub_cancellations
+            ),
+            opts.preferences,
         )
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
@@ -207,7 +211,6 @@ class Simulation:
 
     def _run(self) -> dict:
         sc = self.scenario
-        disrupted = sc.flights[sc.disrupted_flight]
         self.bus.publish(
             Message(
                 type=MessageType.RUN_STARTED,
@@ -215,8 +218,10 @@ class Simulation:
                 payload={"seed": sc.seed, "passengers": self.opts.passengers, "groups": len(sc.groups), "simulated": True},
             )
         )
-        self.cancel_flight(disrupted.flight_id)
-        self.coordinator.recover(list(sc.groups), not_before=disrupted.dep)
+        for fid in disrupted_flights(sc):  # one flight, or several carriers' flights in a hub-wide disruption
+            self.cancel_flight(fid)
+        start = recovery_start(sc)
+        self.coordinator.recover(list(sc.groups), not_before=start)
 
         for _ in range(max(self.opts.cancellations, 2 if self.opts.second_disruption else 1) - 1):
             used = Counter(
@@ -229,7 +234,7 @@ class Simulation:
                 break
             affected = self.cancel_flight(used.most_common(1)[0][0])
             self.coordinator.invalidate(affected)
-            self.coordinator.recover(affected, not_before=disrupted.dep)
+            self.coordinator.recover(affected, not_before=start)
 
         self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))

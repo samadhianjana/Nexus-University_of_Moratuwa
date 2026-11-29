@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable
 
 from ..agents.passenger import PassengerCoalitionAgent
 from ..bus import EventBus
-from ..data.generator import Scenario
+from ..data.generator import Scenario, disrupted_flights, original_carrier, recovery_start
 from ..evaluation.metrics import compute_metrics
 from ..graph import build_flight_graph, candidate_itineraries
 from ..models import Assignment, Flight, Itinerary, PassengerGroup
@@ -32,9 +32,10 @@ class Planner:
     def __init__(self, sc: Scenario) -> None:
         self.sc = sc
         self.disrupted = sc.flights[sc.disrupted_flight]
-        self.disrupted.cancelled = True
-        self.original = self.disrupted.carrier
-        self.not_before = self.disrupted.dep
+        for fid in disrupted_flights(sc):  # one flight, or several in a hub-wide disruption
+            sc.flights[fid].cancelled = True
+        self.original = self.disrupted.carrier  # the main disrupted carrier (each group's own one is used below)
+        self.not_before = recovery_start(sc)
         self.graph = build_flight_graph(sc.flights.values())
         self.verifier = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection)
         self._bus = EventBus("baseline")  # the passenger rules are reused; nothing is published
@@ -45,6 +46,10 @@ class Planner:
         self.public = False
         self.banned: dict[str, set[tuple[str, ...]]] = defaultdict(set)
         self.passengers_rejected = 0  # passengers who rejected at least one proposed plan
+
+    def carrier_of(self, pnr: str) -> str:
+        """The carrier the group was booked with; its interline agreements decide the group's partners."""
+        return original_carrier(self.sc, pnr) if pnr in self.sc.groups else self.original
 
     def price(self, flight: Flight) -> float:
         """Transfer price of one leg: the carrier's base price (a central planner knows it, no markup)."""
@@ -67,7 +72,7 @@ class Planner:
             )
             if tuple(it.flight_ids) in self.banned[group.pnr]:
                 continue
-            if self.verifier.check_itinerary(group, it, self.original, self.not_before, set()):
+            if self.verifier.check_itinerary(group, it, self.carrier_of(group.pnr), self.not_before, set()):
                 continue
             if not self.public and not agent.acceptable(it)[0]:
                 continue

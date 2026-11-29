@@ -47,13 +47,33 @@ class Scenario:
     airline_costs: dict[str, dict] = field(default_factory=dict)
     # Where the scenario came from (source, date, route, carriers...). Informational only.
     meta: dict = field(default_factory=dict)
+    # Hub-wide disruption: more flights cancelled at the same time as `disrupted_flight`, usually of other
+    # carriers, each with its own passengers (see add_hub_disruption). Empty for a single cancellation.
+    extra_disrupted: list[str] = field(default_factory=list)
+
+
+def disrupted_flights(sc: Scenario) -> list[str]:
+    """Every flight cancelled by the initial disruption: `disrupted_flight` first, then `extra_disrupted`."""
+    return [sc.disrupted_flight, *sc.extra_disrupted]
+
+
+def recovery_start(sc: Scenario) -> int:
+    """The time the disruption is announced and recovery starts: the earliest cancelled departure."""
+    return min(sc.flights[f].dep for f in disrupted_flights(sc))
+
+
+def original_carrier(sc: Scenario, pnr: str) -> str:
+    """The carrier a group was booked with: it decides which interline agreements apply to the group."""
+    return sc.flights[sc.groups[pnr].original_flight].carrier
 
 
 def _flight(fid, carrier, o, d, dep, dur, cap, load, rng) -> Flight:
     return Flight(fid, carrier, o, d, dep, dep + dur, cap, min(cap, int(cap * load + rng.randint(-5, 5))))
 
 
-def _make_groups(rng: random.Random, n_passengers: int, disrupted: Flight, size_fn=None) -> dict[str, PassengerGroup]:
+def _make_groups(
+    rng: random.Random, n_passengers: int, disrupted: Flight, size_fn=None, prefix: str = "PNR"
+) -> dict[str, PassengerGroup]:
     """Synthetic passenger groups (PNRs) booked on the disrupted flight."""
     size_fn = size_fn or (lambda: rng.choices([1, 2, 3, 4], weights=[60, 25, 8, 7])[0])
     groups: dict[str, PassengerGroup] = {}
@@ -65,8 +85,8 @@ def _make_groups(rng: random.Random, n_passengers: int, disrupted: Flight, size_
         if i == 1 and remaining >= 5:
             size = 5  # the demo family of five
         remaining -= size
-        groups[f"PNR{i:04d}"] = PassengerGroup(
-            pnr=f"PNR{i:04d}",
+        groups[f"{prefix}{i:04d}"] = PassengerGroup(
+            pnr=f"{prefix}{i:04d}",
             size=size,
             origin=disrupted.origin,
             dest=disrupted.dest,
@@ -114,8 +134,48 @@ def apply_preferences(sc: Scenario, profile: str = "mixed") -> Scenario:
     return sc
 
 
-def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = False, source: str = "synthetic", **bts) -> Scenario:
-    """Build a scenario. `source="bts"` uses real flights (extra keywords go to `generate_bts_scenario`)."""
+def add_hub_disruption(sc: Scenario, cancellations: int, n_passengers: int) -> Scenario:
+    """Turn a single cancellation into a hub-wide one, in place: weather closes the route for a while, so the
+    first morning nonstop of each other carrier (after the disrupted flight) is cancelled at the same time, up
+    to `cancellations` flights in total. Each cancelled flight is full and gets its own `n_passengers`
+    passengers. Several carriers' passengers now compete for the same partner seats at once.
+
+    A separate random stream is used, so the base scenario stays exactly as generated."""
+    if cancellations <= 1:
+        return sc
+    rng = random.Random(sc.seed * 104729 + 7)
+    first = sc.flights[sc.disrupted_flight]
+    taken = {first.carrier}
+    direct = sorted(
+        (f for f in sc.flights.values() if (f.origin, f.dest) == (first.origin, first.dest) and f.dep >= first.dep and f is not first),
+        key=lambda f: (f.dep, f.flight_id),
+    )
+    for f in direct:
+        if len(sc.extra_disrupted) + 1 >= cancellations:
+            break
+        if f.carrier in taken and len(taken) < len(sc.airline_costs):
+            continue  # one flight per carrier first; a second one of a carrier only when all carriers are hit
+        taken.add(f.carrier)
+        f.booked = f.capacity
+        sc.extra_disrupted.append(f.flight_id)
+        sc.groups.update(_make_groups(rng, n_passengers, f, prefix=f"P{f.flight_id}-"))
+    sc.meta["hub_cancellations"] = 1 + len(sc.extra_disrupted)
+    return sc
+
+
+def generate_scenario(
+    seed: int = 42,
+    n_passengers: int = 90,
+    high_load: bool = False,
+    source: str = "synthetic",
+    hub_cancellations: int = 1,
+    **bts,
+) -> Scenario:
+    """Build a scenario. `source="bts"` uses real flights (extra keywords go to `generate_bts_scenario`).
+    `hub_cancellations` > 1 cancels that many flights of different carriers at once (add_hub_disruption)."""
+    if hub_cancellations > 1:
+        sc = generate_scenario(seed, n_passengers, high_load, source, **bts)
+        return add_hub_disruption(sc, hub_cancellations, n_passengers)
     if source == "bts":
         return generate_bts_scenario(seed, n_passengers, high_load, **bts)
     if source != "synthetic":

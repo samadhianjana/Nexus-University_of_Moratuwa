@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from functools import partial
 
 from ..agents.ablation import apply_ablations
-from ..baselines import fifo, oracle, single_agent, stale_central
+from ..baselines import airlines_alone, fifo, oracle, single_agent, stale_central
 from ..baselines.common import free_seats, sellable_seats, with_passenger_confirmation
 from ..config import RUNS_DIR, ProtocolConfig
 from ..data.generator import apply_preferences, generate_scenario
@@ -50,12 +50,13 @@ BASELINES: dict[str, PlanFn] = {
     "oracle": _oracle_plan,
     "stale_central": stale_central.plan,  # 10 minutes stale, 30% of partner flights hidden
     "stale_central_retry": partial(stale_central.plan, retries=3),  # the same, replanning failed bookings
+    "airlines_alone": airlines_alone.plan,  # status quo: each airline recovers its own passengers, no exchange
 }
 # Realistic central methods plan from the public booking record and have each plan confirmed by the passenger
 # (baselines/common.py). "single_agent_informed" is the single agent reading every passenger's private
 # preferences, as the baselines did before: it shows what that leaked information was worth.
 PUBLIC_VIEW = True
-for _name in ("fifo", "single_agent", "stale_central", "stale_central_retry"):
+for _name in ("fifo", "single_agent", "stale_central", "stale_central_retry", "airlines_alone"):
     if PUBLIC_VIEW:
         BASELINES[_name] = with_passenger_confirmation(BASELINES[_name])
 BASELINES["single_agent_informed"] = single_agent.plan
@@ -114,6 +115,8 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("seat_loss_30", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.30}}),
         ("msg_loss_20", {"protocol": {"message_loss_probability": 0.2}}),
         ("msg_loss_50", {"protocol": {"message_loss_probability": 0.5}}),  # 20% is fully absorbed by retries
+        # hub-wide disruption: 3 carriers' morning flights cancelled at once, 3 x `passengers` travellers
+        ("hub_3", {"options": {"hub_cancellations": 3}}),
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),
@@ -173,21 +176,25 @@ def rule_violations(sim) -> int:
     what it prevents."""
     from ..verifier import ConstraintVerifier
 
+    from ..data.generator import original_carrier, recovery_start
+
     sc = sim.scenario
     fresh = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection, curfews=sim.airport.curfews)
-    original = sc.flights[sc.disrupted_flight].carrier
-    not_before = sc.flights[sc.disrupted_flight].dep
+    not_before = recovery_start(sc)
     bad = 0
     for pnr, a in sim.coordinator.assignments.items():
         if a.status == "rebooked" and a.itinerary:
-            found = fresh.check_itinerary(sc.groups[pnr], a.itinerary, original, not_before, set())
+            found = fresh.check_itinerary(sc.groups[pnr], a.itinerary, original_carrier(sc, pnr), not_before, set())
             bad += any(v.rule not in ("cancelled_flight",) for v in found)
     return bad
 
 
 def _network_free_seats(scenario) -> dict[str, int]:
     """Free seats on every flight except the disrupted one, as generated: the inventory there is to share."""
-    return {fid: f.seats_free for fid, f in scenario.flights.items() if fid != scenario.disrupted_flight}
+    from ..data.generator import disrupted_flights
+
+    gone = set(disrupted_flights(scenario))
+    return {fid: f.seats_free for fid, f in scenario.flights.items() if fid not in gone}
 
 
 def inventory_revealed_pct(seen: dict[str, int], scenario) -> float:
@@ -213,7 +220,7 @@ def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -
 def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     """A baseline (or information-sweep variant) on the scenario's seed, under the scenario's stress events."""
     scenario = apply_preferences(
-        generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source), sc.options.get("preferences", "mixed")
+        generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source, hub_cancellations=sc.options.get("hub_cancellations", 1)), sc.options.get("preferences", "mixed")
     )
     assignments, planner = run_central(
         scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION

@@ -101,7 +101,7 @@ class RecoveryExchangeCoordinator(Agent):
             legs_list = [
                 legs
                 for legs in candidate_itineraries(graph, g.origin, g.dest, not_before, self.airport.connection_ok)
-                if all(self._interline_ok(f.carrier) for f in legs)
+                if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
             candidates[pnr] = legs_list
             for legs in legs_list:
@@ -199,14 +199,21 @@ class RecoveryExchangeCoordinator(Agent):
                 self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
         return offers if ok else []
 
-    def _interline_ok(self, carrier: str) -> bool:
+    def _interline_ok(self, carrier: str, original: str | None = None) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
 
         TODO: honour "economy" agreements (cabin limits) and price/volume caps.
         """
-        if carrier == self.original_carrier:
+        original = original or self.original_carrier
+        if carrier == original:
             return True
-        return self.verifier.interline.get((self.original_carrier, carrier), "none") != "none"
+        return self.verifier.interline.get((original, carrier), "none") != "none"
+
+    def _carrier_of(self, pnr: str) -> str:
+        """The carrier the group was booked with. In a hub-wide disruption several carriers' passengers are
+        recovered together, and each group's own agreements decide which partners it may use."""
+        f = self.flights.get(self.passengers[pnr].group.original_flight)
+        return f.carrier if f is not None else self.original_carrier
 
     def _priority_order(self, pnrs: list[str]) -> list[str]:
         """Order in which groups get first pick of seats. Set by `ProtocolConfig.priority`."""
@@ -232,9 +239,10 @@ class RecoveryExchangeCoordinator(Agent):
         cap_price = self.protocol.economy_price_cap
         if cap_seats is None and cap_price is None:
             return ""
+        original = self._carrier_of(group.pnr)
         for fid in it.flight_ids:
             carrier = self.flights[fid].carrier
-            if carrier == self.original_carrier or self.verifier.interline.get((self.original_carrier, carrier)) != "economy":
+            if carrier == original or self.verifier.interline.get((original, carrier)) != "economy":
                 continue
             quote = self._quotes.get(fid)
             if cap_price is not None and quote is not None and quote.transfer_price > cap_price:
@@ -321,7 +329,7 @@ class RecoveryExchangeCoordinator(Agent):
                 continue
             self.send(MessageType.SEAT_HOLD, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "ttl": ttl})
 
-            violations = self.verifier.check_itinerary(group, it, self.original_carrier, not_before, committed)
+            violations = self.verifier.check_itinerary(group, it, self._carrier_of(pnr), not_before, committed)
             self.send(
                 MessageType.CONSTRAINT_CHECK,
                 {"pnr": pnr, "ok": not violations, "violations": [v.__dict__ for v in violations]},
@@ -424,7 +432,7 @@ class RecoveryExchangeCoordinator(Agent):
         if hold_id is None:
             return False, "not enough seats on the new plan"
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked" and p != req.pnr}
-        violations = self.verifier.check_itinerary(group, it, self.original_carrier, self._not_before, committed)
+        violations = self.verifier.check_itinerary(group, it, self._carrier_of(req.pnr), self._not_before, committed)
         self.send(
             MessageType.CONSTRAINT_CHECK,
             {"pnr": req.pnr, "ok": not violations, "violations": [v.__dict__ for v in violations], "by": controller},
