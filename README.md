@@ -78,6 +78,8 @@ python main.py simulate --seed 42 --passengers 90 --second-disruption
 python main.py simulate --failed-airline UA
 python main.py benchmark --seeds 30                         # all methods, one scenario
 python main.py benchmark --matrix --ablations --seeds 30    # full scenario matrix with ablations
+python main.py benchmark --matrix --scale --seeds 10        # also the 1000-passenger and 900-passenger hub cases
+python main.py simulate --hub-cancellations 3 --high-load    # three carriers cancelled at once
 python main.py benchmark --quick --seeds 4                  # small matrix for a fast check
 python main.py report                                       # tables and figures from the latest benchmark
 python main.py prepare-data --bts X.zip --date 2024-01-16   # once, to use real flights (see project/data/README.md)
@@ -104,6 +106,11 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--message-delay S` | Mean message latency in seconds; replies slower than the 5 s timeout count as timeouts |
 | `--priority ORDER` | Who picks seats first: `default`, `largest_first`, `deadline_first` or `fifo` |
 | `--economy-seat-cap N` / `--economy-price-cap X` | Limit the seats / transfer price per seat on "economy" interline partners (off by default) |
+| `--hub-cancellations N` | Cancel the first morning flight of up to N carriers at once (a hub-wide disruption, each with its own passengers) |
+| `--outage-minutes M` | The exchange is down for M minutes when the disruption hits; another party takes over after 2 minutes |
+| `--market-sales R` | Other customers buy a share R of each flight's capacity per minute during the negotiation (e.g. 0.002) |
+| `--matching greedy` | Match groups to seats in priority order instead of one CP-SAT assignment per round |
+| `--no-reserve-release` / `--no-vouchers` / `--no-splitting` | Turn off reserve seats at a premium, overnight compensation, or group splitting |
 
 Message delay and loss use logical time and a seeded generator, so a run is repeatable and never sleeps.
 A request is retried twice; an agent that still does not answer is declared failed for that round and

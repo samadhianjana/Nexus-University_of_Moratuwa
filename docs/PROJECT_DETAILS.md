@@ -81,7 +81,15 @@ OR-Tools CP-SAT model built only from the carrier's private data:
   travellers and 1.5× higher for elite travellers.
 - Group splitting: `propose_split` offers to spread a group across itineraries only when no single itinerary
   fits it. This needs the group's consent (`keep_together` is false), never applies to an assisted group, and
-  always needs controller approval.
+  always needs controller approval. The coordinator calls it when no whole-group option is left, over the seats
+  still offered (including itineraries too small for the whole group), holds every part in one atomic hold, checks
+  each part, never lets parts that share a leg exceed what was offered on it, and escalates the split. A split plan
+  is stored in `Assignment.parts`; metrics count each part with its own size, delay and cost (`groups_split`).
+- Overnight compensation (`voucher_ask`): a group whose only objection to an itinerary is an overnight arrival
+  states what compensation would make it accept (hotel and meals plus its own value of the lost evening, from its
+  private delay cost). Deadlines and assisted-travel limits are never traded for money, and an assisted group is
+  never asked. When a group finds nothing acceptable, the coordinator lets it bid on up to three compensated
+  itineraries, with the ask added to the price per seat (so J(R), cost and the approval threshold include it).
 
 **Airport and Connection Agent** (`agents/airport.py`).
 
@@ -96,6 +104,20 @@ CP-SAT assignment over every group's bids (up to 12) and the seats each airline 
 J(R) with stranded passengers first. It uses only offers and bids, no private state. That choice is tried first;
 holds, the verifier and escalation then run as before, and groups the model left out are tried in priority order
 on what remains. `ProtocolConfig.matching = "greedy"` restores the old first-fit matching.
+
+**Hub-wide disruptions** (`data/generator.py: add_hub_disruption`, `RunOptions.hub_cancellations`). Weather can
+cancel several carriers' flights at once: the first morning nonstop of each other carrier is cancelled together
+with the disrupted flight, each full and with its own passengers. Every group keeps the carrier it was booked with,
+and that carrier's interline agreements decide its partners (coordinator, verifier and baselines). Recovery starts
+at the earliest cancelled departure.
+
+**Market and outages.** The market does not stop during recovery. `ProtocolConfig.background_sales_per_minute`
+lets other customers buy unheld free seats after every negotiation round (2 logical minutes each); holds and
+bookings are never taken. `RunOptions.outage_minutes` takes the planning system down when the disruption hits:
+a central system starts only after it, while seats sell and flights depart; the exchange's coordinator fails over
+after `failover_minutes` (2), because the protocol state lives in the holds and the message log. One sales rate,
+`config.MARKET_SALES_PER_MINUTE` (0.2% of capacity per minute, 12% per hour), is used for the stale-data snapshot,
+for sales during a negotiation and for outages; `HIGH_MARKET_SALES_PER_MINUTE` (1%/min) is the sensitivity case.
 
 **Objective** (`objective.py`).
 
@@ -120,6 +142,12 @@ after building a `Simulation` and before `run()`:
 - `negotiation=False`: airlines post all free seats at the base price, with no optimisation.
 - `passenger_agents=False`: no passenger preferences. Every offered itinerary is accepted, ranked by arrival
   time, and nobody takes a refund. The verifier still enforces hard limits.
+- `verifier=False`: the coordinator skips CONSTRAINT_CHECK and commits every held plan. Every benchmark row of the
+  federated system carries `rule_violations`, the delivered plans that break a hard rule when re-checked after the
+  run (0 with the verifier on).
+
+Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `reserve_release`, `vouchers`,
+`group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
 
 ## Comparison systems and evaluation
 
@@ -132,18 +160,24 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 | `fifo` | Central, booking-reference order, earliest legal itinerary that still has seats |
 | `single_agent` | One planner that sees all sellable inventory and plans alone with no negotiation: groups in priority order, each given the legal itinerary with the lowest J(R). It plans from the public booking record and has each plan confirmed by the passenger (see "Public view" below). Deterministic; it uses no language model |
 | `single_agent_informed` | The same planner reading every passenger's private preferences directly, as the baselines did before 29 Nov. Shows what that information is worth; not a realistic opponent |
-| `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound. Started from a greedy plan, so a short time limit never returns nothing |
-| `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, about 1% of capacity per minute) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
+| `airlines_alone` | The status quo: every disrupted airline replans its own passengers alone (single-agent planner) on the same view of partner seats; bookings reach partners interleaved, and failed ones are replanned on what is left, twice. Equal to the single agent when one carrier is disrupted |
+| `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound only when `solver_status` is OPTIMAL: at 10 s it can stop with a FEASIBLE plan on large cases. Started from a greedy plan, so a short time limit never returns nothing |
+| `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, at `MARKET_SALES_PER_MINUTE`) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
 | `flightrescue_no_negotiation`, `_no_passengers`, `_no_negotiation_no_passengers` | Ablations: airlines post every free seat at the base price; passenger agents express no preferences and nobody opts for a refund |
 | `stale_central_retry` | The stale-data planner that replans the groups whose seats turned out to be gone, on a new (equally stale) snapshot, up to 3 times. Each retry is counted in `passengers_replanned` |
-| `stale_age_NN`, `stale_hidden_NN` | Information sweep: the stale-data planner with NN minutes of staleness and nothing hidden (0, 5, 10, 20, 30), or fresh data with NN% of partner flights hidden (0, 30, 60, 90) |
+| `stale_age_NN`, `stale_hidden_NN` | Information sweep: the stale-data planner with NN minutes of staleness and nothing hidden (0, 5, 10, 20, 30), or fresh data with NN% of partner flights hidden (0, 30, 60, 90); `stale_age_05_high`, `_10_high` at the 1%/min sales rate |
+| `flightrescue_no_verifier_no_passengers` | Ablation: no constraint check and no passenger preferences, so nothing but the verifier would stop a rule-breaking plan |
 
 **Scenarios** (proposal 5.3). Every scenario runs every method on the same seeds.
 
 - Size: 30, 90, 250 and 500 passengers, normal and high load.
 - Stress, at 90 passengers and high load (with spare seats everywhere every method recovers everyone and the
   stress shows nothing): 2 and 4 cancellations; seat loss of 5%, 15% and 30%; 20% and 50% lost messages; 3 s message
-  delay; a failed airline; strict and flexible passengers.
+  delay; a failed airline; strict and flexible passengers; a hub-wide disruption of 3 carriers (`hub_3`, 270
+  passengers); market sales during the negotiation (`market_sales`, `market_sales_high`); a 30-minute outage
+  (`outage_30`, `outage_30_high`).
+- Scale (`--scale`, not in the default matrix): 1000 passengers at normal and high load, and a hub-wide disruption
+  with 300 passengers per cancelled flight.
 - Information: the information sweep at 90 passengers and high load, next to FlightRescue and the oracle.
 
 The same matrix can run on real flights with `--data-source bts`.
@@ -189,8 +223,17 @@ trade-off. `reserve_seats_released` counts the reserve seats airlines sold at th
 **Recomputation** (`passengers_replanned`, on every benchmark row): passengers whose plan was lost and had to be
 made again, after a cancellation, seat loss or (for the stale-data planner with retries) a failed booking.
 
-**Assumption to check:** the stale-data planner's loss depends on the assumed sales rate (1% of each flight's
-capacity per minute, `SALES_PER_MINUTE`). At high load that makes even a 5-minute-old snapshot badly wrong.
+**Assumption to check:** the stale-data, market-sales and outage results depend on the assumed sales rate
+(`config.MARKET_SALES_PER_MINUTE`, 0.2% of capacity per minute). It was 1% per minute (60% of a flight per hour)
+before 29 Nov; that value is kept as the `_high` sensitivity case. Report both.
+
+**Airline economics** (`evaluation/economics.py`). For every seat a partner airline gives to another carrier's
+passenger: the transfer price it receives (vouchers excluded) and the value of the seat to it, from its private
+cost model (base price x displacement factor x load², the load rising with each seat; a reserve seat valued as on
+a full flight). The same rule for every method. Row keys: `partner_revenue`, `partner_displacement_cost`,
+`partner_surplus`, `airlines_below_cost` and `interline_balance` (seats given minus taken per carrier: the balance a
+seat-credit scheme between airlines would settle later). FlightRescue's higher transfer cost is revenue for the
+partners, which is what makes releasing reserve seats worth it to them.
 
 **Controller in batch runs.** Plans above the cost threshold wait for a human. A batch run has no human, so the
 benchmark uses a simulated controller that approves them (`--no-auto-approve` turns this off; those passengers
@@ -238,7 +281,7 @@ carriers on the route. Raw files are large, so each loader streams them once int
 |---|---|---|
 | GET | `/api/health` | Health check |
 | GET | `/api/weights/presets` | Objective weight presets |
-| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, seat loss, failed airline or passengers, message loss and delay, priority, economy caps, data source, weights) |
+| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, hub-wide cancellations, seat loss, failed airline or passengers, message loss and delay, outage, market sales, priority, economy caps, matching, reserve release, vouchers, group splitting, data source, weights) |
 | GET | `/api/runs` | Run history (from the database) |
 | GET | `/api/runs/{id}` | Status, metrics and assignments (live, or from the database) |
 | DELETE | `/api/runs/{id}` | Delete a stored run |
@@ -267,7 +310,9 @@ passenger utility and group splitting, airport constraints, class fairness, poli
 and its tests, and to help write the oracle, stale-data and single-agent baselines, the statistics, the benchmark
 runner, the report plots, the real-data loaders and the dashboard changes, with their tests, and to help write the
 optimal round matching, reserve release under scarcity, public-view baselines with passenger confirmation and the
-inventory-revealed metric, with their tests.
+inventory-revealed metric, the hub-wide disruption and airlines-alone baseline, market sales and outages,
+overnight compensation, group splitting in the coordinator, airline economics, the verifier ablation and the
+scale scenarios, with their tests.
 
 ## Limitations and ethics
 
@@ -275,12 +320,13 @@ inventory-revealed metric, with their tests.
   even on real flights (BTS has no seat data: capacity follows stage length). Results describe simulated behaviour only.
 - The O&D Survey is a 10% ticket sample from one quarter; "passengers per record" is used as a stand-in for
   party size, and fares are one-way market fares, not interline settlement prices.
-- The oracle is an upper bound on the linear terms of J(R); it does not model fairness. The stale-data baseline's
-  staleness (1% of capacity sold per minute) and hidden share are modelling assumptions, and its result depends on them.
-- Stress scenarios (extra cancellations, seat loss, message faults, failed agents) exist only in the federated
-  simulation, so the baselines are not compared on them.
-- Group splitting is implemented on the agent side (`propose_split`) but the coordinator does not use it yet, so
-  no group is split in a run.
+- The oracle is an upper bound on the linear terms of J(R) only when it proves optimality; it does not model
+  fairness. The market sales rate, the stale-data planner's hidden share, the reserve premium (1.6x), the voucher
+  asks and the standard voucher (150 per passenger) are modelling assumptions, and results depend on them.
+- Message loss and delay exist only in a message protocol; central methods are unchanged in those scenarios.
+- Reserve seats are released only through the exchange's priced request: the model assumes an airline never gives
+  them to a central planner. The central baselines' standard voucher is fixed, while passenger agents state their
+  own ask; a central call centre that negotiated each voucher would narrow that gap.
 - The system gives recommendations and policy checks. It is not a legal compliance tool or a booking authority.
 - Priority rules can produce unfair outcomes; priority is configurable and the gap between classes is measured.
 - Only synthetic identifiers are used. No names, contact details, passport numbers or payment data.
