@@ -55,6 +55,11 @@ OR-Tools CP-SAT model built only from the carrier's private data:
 - Limits: never more than requested, never more than free seats minus the carrier's reserve, at most 90% of a
   flight's free seats, and at most 85% of the free seats across all requested flights in one call. The
   exchange therefore never sees the full inventory.
+- Scarcity (from round 2, when the exchange reports that the first offers did not cover demand): each price
+  level reveals its own share of the free seats (85% at 1.0× up to 100% at 1.3×), the per-call budget is lifted,
+  and the airline may add seats from its private reserve at `RESERVE_PREMIUM` (1.6×) its base price. The offer
+  carries the average price per seat. The exchange never learns the reserve; the airline decides whether to sell.
+  `ProtocolConfig.reserve_release = False` turns this off.
 - The offer is binding for the round: the coordinator never places more seats on a flight than its airline
   offered in that round (before 29 Nov it only checked each group against the offer, so several groups together
   could take more seats than were offered, including the airline's reserve).
@@ -85,6 +90,12 @@ OR-Tools CP-SAT model built only from the carrier's private data:
 - `connection_ok` applies all of these while candidate itineraries are built, so bad connections are dropped
   before any seats are held. `itinerary_ok` also checks direct flights.
 - The curfew table is shared with the verifier.
+
+**Coordinator matching** (`agents/coordinator.py: _optimal_choices`). Each round the coordinator solves one
+CP-SAT assignment over every group's bids (up to 12) and the seats each airline offered that round, minimising
+J(R) with stranded passengers first. It uses only offers and bids, no private state. That choice is tried first;
+holds, the verifier and escalation then run as before, and groups the model left out are tried in priority order
+on what remains. `ProtocolConfig.matching = "greedy"` restores the old first-fit matching.
 
 **Objective** (`objective.py`).
 
@@ -119,7 +130,8 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 |---|---|
 | `flightrescue` | The federated system: airline, passenger and airport agents negotiating through the coordinator |
 | `fifo` | Central, booking-reference order, earliest legal itinerary that still has seats |
-| `single_agent` | One planner that sees all inventory and plans alone with no negotiation: groups in priority order, each given the legal itinerary with the lowest J(R). Deterministic; it uses no language model |
+| `single_agent` | One planner that sees all sellable inventory and plans alone with no negotiation: groups in priority order, each given the legal itinerary with the lowest J(R). It plans from the public booking record and has each plan confirmed by the passenger (see "Public view" below). Deterministic; it uses no language model |
+| `single_agent_informed` | The same planner reading every passenger's private preferences directly, as the baselines did before 29 Nov. Shows what that information is worth; not a realistic opponent |
 | `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound. Started from a greedy plan, so a short time limit never returns nothing |
 | `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, about 1% of capacity per minute) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
 | `flightrescue_no_negotiation`, `_no_passengers`, `_no_negotiation_no_passengers` | Ablations: airlines post every free seat at the base price; passenger agents express no preferences and nobody opts for a refund |
@@ -130,7 +142,7 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 
 - Size: 30, 90, 250 and 500 passengers, normal and high load.
 - Stress, at 90 passengers and high load (with spare seats everywhere every method recovers everyone and the
-  stress shows nothing): 2 and 4 cancellations; seat loss of 5%, 15% and 30%; 20% lost messages; 3 s message
+  stress shows nothing): 2 and 4 cancellations; seat loss of 5%, 15% and 30%; 20% and 50% lost messages; 3 s message
   delay; a failed airline; strict and flexible passengers.
 - Information: the information sweep at 90 passengers and high load, next to FlightRescue and the oracle.
 
@@ -154,9 +166,25 @@ federated system, following the simulation's own rules:
 After a later disruption the oracle is no longer an upper bound: it replans with full knowledge of the present,
 not of the events still to come.
 
-**Airline reserves.** Each airline keeps a few seats per flight back (its private `reserve_seats`, 0 to 4). No
-airline releases them to anyone, so FlightRescue, FIFO, the single agent and the stale-data planner can only book
-the sellable seats (`baselines/common.py: sellable_seats`). Only the oracle may use them, as the upper bound.
+**Airline reserves.** Each airline keeps a few seats per flight back (its private `reserve_seats`, 0 to 4). An
+airline never gives them to a central planner, so FIFO, the single agent and the stale-data planner can only book
+the sellable seats (`baselines/common.py: sellable_seats`). In FlightRescue an airline may sell them itself, at a
+premium, when the exchange reports scarcity (see the airline agent above). The oracle may use them, as the upper
+bound. This is a modelling assumption: a bilateral, priced request is how reserve inventory is released, and a
+central planner without a price mechanism has none.
+
+**Public view of passengers** (`baselines/common.py: public_scenario, with_passenger_confirmation`). A central
+planner sees what a booking record holds: party size, route, original flight, assistance requests and status
+tier. Deadlines, overnight tolerance, delay cost and refund wishes are private. FIFO, the single agent and the
+stale-data planners plan on that public view; each plan is then put to the passenger, who answers from their real
+preferences. A refund-seeker takes the refund and the seats go back; a rejected plan is banned and the group is
+planned again on what is left, up to two more times, then stranded. `passengers_rejected_plan` counts the
+passengers who rejected at least one plan. The oracle keeps full information.
+
+**Inventory revealed** (`inventory_revealed_pct`): the share of the network's free seats a method had to be shown.
+For FlightRescue, the most seats any airline offered per flight; for a central planner, every sellable seat on the
+flights it can see (all free seats for the oracle). Plot it against recovered % to show the privacy-efficiency
+trade-off. `reserve_seats_released` counts the reserve seats airlines sold at the premium.
 
 **Recomputation** (`passengers_replanned`, on every benchmark row): passengers whose plan was lost and had to be
 made again, after a cancellation, seat loss or (for the stale-data planner with retries) a failed booking.
@@ -170,7 +198,8 @@ then count as unrecovered). Without it the federated system looked several point
 
 **Statistics.** Methods are compared on the same seeds, so differences are paired: mean difference with a
 paired bootstrap 95% interval, a paired permutation (sign-flip) test (exact up to 16 seeds), and Holm correction
-across the comparisons. With few seeds the smallest possible p-value is large (4 seeds: 0.125), so use 30.
+across the comparisons. Only the methods that ran in a scenario enter its correction, and a comparison with no
+pairs (NaN p-value) is left out. With few seeds the smallest possible p-value is large (4 seeds: 0.125), so use 30.
 `python main.py report` writes the tables (Markdown, CSV) and figures (PNG) from the stored results.
 
 ## Data
@@ -236,7 +265,9 @@ All third-party resources used in the project are listed here, as the submission
 **AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests, and to help write the agent decision logic (airline CP-SAT model,
 passenger utility and group splitting, airport constraints, class fairness, policy rules, ablation switches)
 and its tests, and to help write the oracle, stale-data and single-agent baselines, the statistics, the benchmark
-runner, the report plots, the real-data loaders and the dashboard changes, with their tests.
+runner, the report plots, the real-data loaders and the dashboard changes, with their tests, and to help write the
+optimal round matching, reserve release under scarcity, public-view baselines with passenger confirmation and the
+inventory-revealed metric, with their tests.
 
 ## Limitations and ethics
 

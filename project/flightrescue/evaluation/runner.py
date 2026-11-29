@@ -111,6 +111,7 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("seat_loss_15", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.15}}),
         ("seat_loss_30", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.30}}),
         ("msg_loss_20", {"protocol": {"message_loss_probability": 0.2}}),
+        ("msg_loss_50", {"protocol": {"message_loss_probability": 0.5}}),  # 20% is fully absorbed by retries
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),
