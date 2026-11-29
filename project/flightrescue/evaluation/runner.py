@@ -29,6 +29,7 @@ from functools import partial
 
 from ..agents.ablation import apply_ablations
 from ..baselines import fifo, oracle, single_agent, stale_central
+from ..baselines.common import free_seats, sellable_seats
 from ..config import RUNS_DIR, ProtocolConfig
 from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
@@ -140,7 +141,28 @@ def run_flightrescue(
     sim.run()
     if auto_approve:
         sim.resolve_approvals(approve=True)
-    return {**sim.metrics, "passengers_replanned": sim.coordinator.passengers_replanned}
+    return {
+        **sim.metrics,
+        "passengers_replanned": sim.coordinator.passengers_replanned,
+        "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
+        "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
+    }
+
+
+def _network_free_seats(scenario) -> dict[str, int]:
+    """Free seats on every flight except the disrupted one, as generated: the inventory there is to share."""
+    return {fid: f.seats_free for fid, f in scenario.flights.items() if fid != scenario.disrupted_flight}
+
+
+def inventory_revealed_pct(seen: dict[str, int], scenario) -> float:
+    """Share of the network's free seats a method had to be shown: `seen` maps flight -> seats it saw.
+
+    The federated system sees only what airlines offered (the most offered per flight over the run); a central
+    planner sees every sellable seat on every flight it can see. Lower is more private."""
+    free = _network_free_seats(scenario)
+    total = sum(free.values())
+    shown = sum(min(seen.get(fid, 0), n) for fid, n in free.items())
+    return round(100 * shown / total, 2) if total else 0.0
 
 
 def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -> list[str]:
@@ -164,6 +186,10 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     if method.startswith("stale_"):
         metrics["replay_failures"] = stale_central.replay_failures(assignments)
     metrics["passengers_replanned"] = planner.passengers_replanned
+    hidden = getattr(planner, "hidden_flights", set())
+    view = free_seats(scenario) if method in FULL_INFORMATION else sellable_seats(scenario)
+    metrics["inventory_revealed_pct"] = inventory_revealed_pct({f: n for f, n in view.items() if f not in hidden}, scenario)
+    metrics["reserve_seats_released"] = 0
     return metrics
 
 

@@ -56,6 +56,7 @@ def plan(
         snapshot[fid] = free.get(fid, 0) + _sold(rng, f.capacity, staleness_minutes)
         if f.carrier != planner.original and rng.random() < hidden_fraction:
             hidden.add(fid)  # a partner that does not share stays hidden on every retry
+    planner.hidden_flights = hidden  # for the inventory-revealed metric
 
     assignments: dict[str, Assignment] = {}
     left = dict(free)  # true seats still free after the confirmed bookings
