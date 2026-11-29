@@ -66,6 +66,7 @@ class RecoveryExchangeCoordinator(Agent):
         self._offer_left: dict[str, int] = {}
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
+        self._partial: dict[str, list[Itinerary]] = {}  # this round's itineraries too small for the whole group
         self.voucher_asks: dict[str, dict[tuple[str, ...], float]] = {}  # pnr -> itinerary -> compensation asked
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
@@ -139,6 +140,19 @@ class RecoveryExchangeCoordinator(Agent):
                             price=sum(offers[f.flight_id].transfer_price for f in legs),
                         )
                     )
+            # itineraries with some, but not enough, seats offered: only a split could use them
+            self._partial[pnr] = [
+                Itinerary(
+                    pnr=pnr,
+                    flight_ids=[f.flight_id for f in legs],
+                    arrival=legs[-1].arr,
+                    carriers=[f.carrier for f in legs],
+                    price=sum(offers[f.flight_id].transfer_price for f in legs),
+                )
+                for legs in candidates[pnr]
+                if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
+                and not all(offers[f.flight_id].seats >= agent.group.size for f in legs)
+            ]
             answered, ranked = self._call_agent(agent, lambda: agent.bid(its), round_no)
             if not answered:
                 continue  # unreachable passenger agent: no bid, no assignment this round
@@ -404,7 +418,59 @@ class RecoveryExchangeCoordinator(Agent):
                 self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
                 return True
             self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "hold expired before commit"})
+        if self.protocol.group_splitting and group.size > 1:
+            return self._try_split(pnr, ranked, not_before)
         return False
+
+    def _try_split(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
+        """No single itinerary fits the whole group: ask the passenger agent for a split (it needs the group's
+        consent) over the seats still offered this round, hold every part atomically, check each part, and send
+        it to the controller. Returns True if a split is waiting for approval."""
+        agent = self.passengers[pnr]
+        group = agent.group
+        candidates = list(ranked) + [it for it in self._partial.get(pnr, []) if it.flight_ids not in [r.flight_ids for r in ranked]]
+        ranked = candidates
+        seats_left = [(it, min(self._offer_left.get(f, 0) for f in it.flight_ids)) for it in candidates]
+        proposal = agent.propose_split(seats_left)
+        if not proposal:
+            return False
+        by_flights = {tuple(it.flight_ids): it for it in ranked}
+        parts = [(by_flights[tuple(p["flight_ids"])], int(p["size"])) for p in proposal["parts"]]
+        legs: dict[str, int] = defaultdict(int)
+        for it, n in parts:
+            for fid in it.flight_ids:
+                legs[fid] += n
+        if any(n > self._offer_left.get(fid, 0) for fid, n in legs.items()):
+            # parts sharing a leg together need more seats on it than the airline offered this round
+            self.send(MessageType.REJECT, {"pnr": pnr, "reason": "split needs more seats than offered on a shared leg"})
+            return False
+        hold_id = self.holds.try_hold(pnr, sorted(legs.items()), APPROVAL_HOLD_TTL)
+        if hold_id is None:
+            self.send(MessageType.REJECT, {"pnr": pnr, "reason": "seat race: split hold conflict"})
+            return False
+        committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
+        for it, _ in parts:
+            violations = self.verifier.check_itinerary(group, it, self._carrier_of(pnr), not_before, committed)
+            if violations:
+                self.holds.release(hold_id)
+                self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "constraint violation in split"})
+                return False
+        for it, n in parts:
+            self._use_offer(it, n)
+        delay = max(max(0, it.arrival - group.scheduled_arrival) for it, _ in parts)
+        req = self.approvals.add(
+            pnr,
+            reason=f"split group of {group.size} across {len(parts)} itineraries (passengers consented)",
+            options=[{**it.to_dict(), "size": n} for it, n in parts],
+            hold_id=hold_id,
+            context={"size": group.size, "delay_minutes": delay, "split": [n for _, n in parts]},
+        )
+        self.assignments[pnr] = Assignment(
+            pnr, "pending_approval", parts[0][0], delay, note=req.approval_id, parts=[{"size": n, "itinerary": it} for it, n in parts]
+        )
+        self._hold_by_pnr[pnr] = hold_id
+        self.send(MessageType.ESCALATION, req.to_dict(), recipient="human")
+        return True
 
     # ------------------------------------------------------------------ human-in-the-loop
 

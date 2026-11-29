@@ -66,18 +66,23 @@ def compute_metrics(
     connections = 0
     accessibility = 0
     long_delays = 0
+    splits = 0
     for pnr, g in groups.items():
         a = assignments.get(pnr)
         status = a.status if a else "stranded"
         by_status[status] = by_status.get(status, 0) + g.size
         if a and a.status == "rebooked" and a.itinerary:
-            delays += [a.delay_minutes] * g.size
-            cost += a.itinerary.price * g.size
-            connections += (len(a.itinerary.flight_ids) - 1) * g.size
-            if a.delay_minutes >= LONG_DELAY_MINUTES:
-                long_delays += g.size
-            if accessibility_breaches(g, a.itinerary.flight_ids, flights):
-                accessibility += g.size
+            pieces = a.pieces(g.size)  # one piece, or one per part of a split group
+            splits += len(pieces) > 1
+            for it, n in pieces:
+                delay = max(0, it.arrival - g.scheduled_arrival) if a.parts else a.delay_minutes
+                delays += [delay] * n
+                cost += it.price * n
+                connections += (len(it.flight_ids) - 1) * n
+                if delay >= LONG_DELAY_MINUTES:
+                    long_delays += n
+                if accessibility_breaches(g, it.flight_ids, flights):
+                    accessibility += n
 
     recovered = by_status.get("rebooked", 0) + by_status.get("refund", 0)
     d = np.asarray(delays) if delays else np.zeros(1)
@@ -102,9 +107,8 @@ def compute_metrics(
         # passengers counted at the run's worst delay, and share stranded (0 to 1). See objective.class_fairness.
         "class_delay_gap": fairness["delay_gap"],
         "class_stranded_gap": fairness["stranded_gap"],
-        # An Assignment holds one itinerary per group, so no plan can split a group yet. This becomes a real count
-        # when the coordinator calls PassengerCoalitionAgent.propose_split (needs a models.py change).
-        "groups_split": 0,
+        # Groups split across itineraries (only with their consent and the controller's approval)
+        "groups_split": splits,
         "accessibility_violations": accessibility,  # assisted passengers on an itinerary unsuitable for them
         "hard_constraint_violations": len(violations),
         "messages_exchanged": messages,

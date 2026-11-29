@@ -89,6 +89,9 @@ class ProtocolConfig:
     # Groups with no acceptable offer may be offered an overnight itinerary with compensation: the passenger
     # agent states its private ask, which is added to the plan's cost (the controller sees it). False: no vouchers.
     vouchers: bool = True
+    # A group that agreed it may be split (keep_together false, never an assisted group) and fits on no single
+    # itinerary may be spread over several; the split always goes to the controller. False: never split.
+    group_splitting: bool = True
 
 
 @dataclass

@@ -399,8 +399,9 @@ def test_airline_reserves_are_never_booked_by_the_exchange():
         used: Counter = Counter()
         for a in sim.coordinator.assignments.values():
             if a.status == "rebooked":
-                for f in a.itinerary.flight_ids:
-                    used[f] += sim.scenario.groups[a.pnr].size
+                for it, n in a.pieces(sim.scenario.groups[a.pnr].size):  # each part of a split group
+                    for f in it.flight_ids:
+                        used[f] += n
         for fid, n in used.items():
             reserve = sim.scenario.airline_costs[sim.scenario.flights[fid].carrier].get("reserve_seats", 0)
             assert n <= before[fid] - reserve, (seed, fid, n, before[fid], reserve)
@@ -428,8 +429,9 @@ def test_reserve_seats_are_released_only_under_scarcity_and_never_overbook():
         used: Counter = Counter()
         for a in sim.coordinator.assignments.values():
             if a.status == "rebooked":
-                for f in a.itinerary.flight_ids:
-                    used[f] += sim.scenario.groups[a.pnr].size
+                for it, n in a.pieces(sim.scenario.groups[a.pnr].size):  # each part of a split group
+                    for f in it.flight_ids:
+                        used[f] += n
         for fid, n in used.items():
             assert n <= before[fid], (seed, fid, n, before[fid])  # reserves are real seats: never more than free
         assert sim.metrics["hard_constraint_violations"] == 0
@@ -467,3 +469,29 @@ def test_market_sales_take_only_free_seats_and_never_break_bookings():
     quiet = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
     quiet.run()
     assert quiet.seats_sold_to_market == 0
+
+
+def test_group_splitting_needs_consent_approval_and_respects_capacity():
+    found = False
+    for seed in range(3):
+        sim = Simulation(RunOptions(seed=seed, passengers=250, high_load=True, write_trace=False))
+        before = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
+        sim.run()
+        split_requests = [r for r in sim.approvals.list() if "split" in r.reason]
+        sim.resolve_approvals(True)
+        used: Counter = Counter()
+        for pnr, a in sim.coordinator.assignments.items():
+            g = sim.scenario.groups[pnr]
+            if a.parts:
+                found = True
+                assert g.size > 1 and not g.keep_together and not g.accessibility  # consent, never assisted
+                assert sum(p["size"] for p in a.parts) == g.size and len(a.parts) >= 2
+            if a.status == "rebooked":
+                for it, n in a.pieces(g.size):
+                    for fid in it.flight_ids:
+                        used[fid] += n
+        assert all(n <= before[fid] for fid, n in used.items())
+        assert len(split_requests) >= sum(1 for a in sim.coordinator.assignments.values() if a.parts)  # all approved by the controller
+        assert sim.metrics["hard_constraint_violations"] == 0
+        assert sim.metrics["groups_split"] == sum(1 for a in sim.coordinator.assignments.values() if a.parts and a.status == "rebooked")
+    assert found

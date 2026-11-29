@@ -84,8 +84,9 @@ class ConstraintVerifier:
         used: dict[str, int] = defaultdict(int)
         for a in assignments.values():
             if a.status == "rebooked" and a.itinerary:
-                for fid in a.itinerary.flight_ids:
-                    used[fid] += groups[a.pnr].size
+                for it, n in a.pieces(groups[a.pnr].size):  # a split group uses each part's seats
+                    for fid in it.flight_ids:
+                        used[fid] += n
         for fid, seats in used.items():
             f = self.flights[fid]
             if seats > f.capacity - f.booked:
