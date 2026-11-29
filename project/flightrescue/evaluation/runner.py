@@ -42,7 +42,10 @@ DEFAULT_SEEDS = list(range(30))
 
 
 def _oracle_plan(sc, planner, free, pnrs):
-    return oracle.plan(sc, planner, free, pnrs=pnrs)[0]
+    assignments, status = oracle.plan(sc, planner, free, pnrs=pnrs)
+    # OPTIMAL is a proven bound; FEASIBLE means the time limit stopped it, so it is no longer an upper bound
+    planner.solver_status = status if getattr(planner, "solver_status", "OPTIMAL") == "OPTIMAL" else planner.solver_status
+    return assignments
 
 
 BASELINES: dict[str, PlanFn] = {
@@ -146,11 +149,23 @@ def information_scenarios(sizes=(90,), data_source: str = "synthetic") -> list[S
     return [Scenario(f"{p}info_n{n:03d}_high", n, True, data_source=data_source, extra_methods=tuple(INFORMATION_SWEEP)) for n in sizes]
 
 
-def scenario_matrix(quick: bool = False, data_source: str = "synthetic") -> list[Scenario]:
+def scale_scenarios(data_source: str = "synthetic") -> list[Scenario]:
+    """Large cases: 1000 passengers on one cancellation, and a hub-wide disruption with 300 per cancelled flight
+    (900 in all). They show how run time grows and where the global oracle stops before proving its answer."""
+    p = _prefix(data_source)
+    return [
+        Scenario(f"{p}n1000_normal", 1000, False, data_source=data_source),
+        Scenario(f"{p}n1000_high", 1000, True, data_source=data_source),
+        Scenario(f"{p}hub_3_x300_normal", 300, False, options={"hub_cancellations": 3}, data_source=data_source),
+    ]
+
+
+def scenario_matrix(quick: bool = False, data_source: str = "synthetic", scale: bool = False) -> list[Scenario]:
     """The full matrix, or a small one for a fast check. `data_source="bts"` runs it on real flights."""
     if quick:
         return size_scenarios((30, 90), (False, True), data_source) + stress_scenarios(30, data_source=data_source)[:2]
-    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source) + information_scenarios(data_source=data_source)
+    extra = scale_scenarios(data_source) if scale else []
+    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source) + information_scenarios(data_source=data_source) + extra
 
 
 def run_flightrescue(
@@ -267,6 +282,8 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     metrics["voucher_passengers"] = planner.voucher_passengers
     metrics["vouchers_paid"] = round(planner.vouchers_paid, 2)
     metrics.update(airline_economics(scenario, assignments, initial_free, planner.voucher_by_pnr))
+    if method == "oracle":
+        metrics["solver_status"] = getattr(planner, "solver_status", "OPTIMAL")
     return metrics
 
 

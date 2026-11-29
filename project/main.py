@@ -78,7 +78,7 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
     seeds = list(range(args.seeds))
     if args.matrix or args.quick:
         rows = run_matrix(
-            seeds, scenario_matrix(quick=args.quick, data_source=args.data_source), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
+            seeds, scenario_matrix(quick=args.quick, data_source=args.data_source, scale=args.scale), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
         )
         print(json.dumps(summarise_by_scenario(rows), indent=2))
     else:
@@ -158,6 +158,7 @@ def main() -> None:
     b.add_argument("--data-source", choices=["synthetic", "bts"], default="synthetic", help="bts: run the matrix on real flights")
     b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress, information sweep)")
     b.add_argument("--quick", action="store_true", help="a small matrix for a fast check")
+    b.add_argument("--scale", action="store_true", help="with --matrix: also the 1000-passenger and 900-passenger hub cases")
     b.add_argument("--no-auto-approve", action="store_true", help="leave escalated plans pending (they count as unrecovered)")
     b.add_argument("--ablations", action="store_true", help="also run the ablation variants")
     b.set_defaults(func=cmd_benchmark)
