@@ -14,7 +14,7 @@ from .agents import (
     RecoveryExchangeCoordinator,
 )
 from .bus import EventBus, NetworkModel
-from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
+from .config import MARKET_SALES_PER_MINUTE, RUNS_DIR, ObjectiveWeights, ProtocolConfig
 from .data.generator import Scenario, apply_preferences, disrupted_flights, generate_scenario, recovery_start
 from .db import Database
 from .evaluation.metrics import compute_metrics
@@ -39,6 +39,10 @@ class RunOptions:
     seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
     preferences: str = "mixed"  # passenger flexibility: "mixed", "strict" or "flexible" (data/generator.py)
     hub_cancellations: int = 1  # flights of different carriers cancelled at once (a hub-wide disruption)
+    # The coordinator is down for this long when the disruption hits; it fails over after
+    # protocol.failover_minutes, while other customers buy seats at outage_sales_per_minute of capacity.
+    outage_minutes: int = 0
+    outage_sales_per_minute: float = MARKET_SALES_PER_MINUTE
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
@@ -123,6 +127,27 @@ class Simulation:
         o = self.opts
         if o.failed_airline in self.airlines and o.failed_airline_round > 1 and round_no == o.failed_airline_round:
             self.airlines[o.failed_airline].failed = True  # goes silent in the middle of the negotiation
+
+    def _outage(self) -> int:
+        """The coordinator is down when the disruption hits; another party takes over after the failover time.
+        Returns the minutes lost. Other customers buy free seats meanwhile (same draw as the central outage)."""
+        from .evaluation.stress import market_sales
+
+        lost = int(min(self.opts.outage_minutes, self.opts.protocol.failover_minutes))
+        self.bus.publish(
+            Message(
+                type=MessageType.AGENT_FAILURE,
+                sender="simulator",
+                payload={"agent": "coordinator", "round": 0, "reason": f"exchange down; failover after {lost} min"},
+            )
+        )
+        sold = market_sales(self.scenario, lost, self.opts.outage_sales_per_minute, random.Random(self.opts.seed * 613 + 5))
+        for fid, n in sold.items():
+            n = min(n, self.holds.free_seats(fid))
+            if n > 0:
+                self.holds.lose_seats(fid, n)
+                self.seats_sold_to_market += n
+        return lost
 
     def _market_sales(self, round_no: int) -> None:
         """Other customers buy free seats while the round ran (ProtocolConfig.background_sales_per_minute).
@@ -242,6 +267,8 @@ class Simulation:
         for fid in disrupted_flights(sc):  # one flight, or several carriers' flights in a hub-wide disruption
             self.cancel_flight(fid)
         start = recovery_start(sc)
+        if self.opts.outage_minutes > 0:
+            start += self._outage()
         self.coordinator.recover(list(sc.groups), not_before=start)
 
         for _ in range(max(self.opts.cancellations, 2 if self.opts.second_disruption else 1) - 1):

@@ -30,7 +30,7 @@ from functools import partial
 from ..agents.ablation import apply_ablations
 from ..baselines import airlines_alone, fifo, oracle, single_agent, stale_central
 from ..baselines.common import free_seats, sellable_seats, with_passenger_confirmation
-from ..config import RUNS_DIR, ProtocolConfig
+from ..config import HIGH_MARKET_SALES_PER_MINUTE, MARKET_SALES_PER_MINUTE, RUNS_DIR, ProtocolConfig
 from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
 from ..simulation import RunOptions, Simulation
@@ -67,6 +67,12 @@ INFORMATION_SWEEP: dict[str, PlanFn] = {
     **{
         f"stale_age_{m:02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0))
         for m in STALENESS_MINUTES
+    },
+    **{  # the same staleness at the high-demand sales rate
+        f"stale_age_{m:02d}_high": with_passenger_confirmation(
+            partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0, sales_per_minute=HIGH_MARKET_SALES_PER_MINUTE)
+        )
+        for m in (5, 10)
     },
     **{
         f"stale_hidden_{round(h * 100):02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h))
@@ -117,9 +123,13 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("msg_loss_50", {"protocol": {"message_loss_probability": 0.5}}),  # 20% is fully absorbed by retries
         # hub-wide disruption: 3 carriers' morning flights cancelled at once, 3 x `passengers` travellers
         ("hub_3", {"options": {"hub_cancellations": 3}}),
-        # the market keeps selling seats during the negotiation (1% of capacity per minute, the same rate the
-        # stale-data planner assumes); central plans are booked at once, so only the federated run changes
-        ("market_sales", {"protocol": {"background_sales_per_minute": 0.01}}),
+        # the market keeps selling seats during the negotiation (the same rate the stale-data planner assumes);
+        # central plans are booked at once, so only the federated run changes. _high: the 1%/min sensitivity case
+        ("market_sales", {"protocol": {"background_sales_per_minute": MARKET_SALES_PER_MINUTE}}),
+        ("market_sales_high", {"protocol": {"background_sales_per_minute": HIGH_MARKET_SALES_PER_MINUTE}}),
+        # the planning system is down for 30 min when the disruption hits; the exchange fails over in 2 min
+        ("outage_30", {"options": {"outage_minutes": 30}}),
+        ("outage_30_high", {"options": {"outage_minutes": 30, "outage_sales_per_minute": HIGH_MARKET_SALES_PER_MINUTE}}),
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),

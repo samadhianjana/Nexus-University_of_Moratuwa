@@ -22,6 +22,14 @@ DB1B_PATH = Path(os.getenv("FLIGHTRESCUE_DB1B", RAW_DATA_DIR / "db1b_market.csv"
 # Message traces and benchmark.json. A relative path is taken from the project folder, like FLIGHTRESCUE_DB.
 RUNS_DIR = PROJECT_ROOT / os.getenv("FLIGHTRESCUE_RUNS_DIR", "runs")
 
+# How fast the market sells seats during a disruption, as a share of each flight's capacity per minute. One rate
+# for every method: the stale-data planner's out-of-date snapshot, the sales during a federated negotiation and
+# the sales during an outage all use it. 0.2%/min is 12% of a flight per hour: generous for a disruption day
+# (stranded travellers rebook themselves too), and an assumption, not a measured value. The earlier 1%/min
+# (60% of a flight per hour) is kept as the high-demand sensitivity case.
+MARKET_SALES_PER_MINUTE = 0.002
+HIGH_MARKET_SALES_PER_MINUTE = 0.01
+
 
 @dataclass
 class ObjectiveWeights:
@@ -71,10 +79,13 @@ class ProtocolConfig:
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True
     # The market does not stop during recovery: between negotiation rounds other customers buy free seats on every
-    # flight, at this share of capacity per minute (the stale-data planner's SALES_PER_MINUTE is 0.01). Seats held
+    # flight, at this share of capacity per minute (see MARKET_SALES_PER_MINUTE above). Seats held
     # or booked by the exchange are safe; only unheld free seats are sold. 0 = a frozen market (the default).
     background_sales_per_minute: float = 0.0
     round_minutes: float = 2.0  # logical length of one negotiation round (call, offers, bids, holds)
+    # If the exchange's coordinator goes down, another party (any airline) takes over after this long: the
+    # protocol state lives in the seat holds and the message log, not in one central system.
+    failover_minutes: float = 2.0
 
 
 @dataclass

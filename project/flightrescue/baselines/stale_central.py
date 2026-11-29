@@ -25,14 +25,15 @@ from collections.abc import Iterable
 from ..data.generator import Scenario
 from ..models import Assignment
 from . import oracle
+from ..config import MARKET_SALES_PER_MINUTE
 from .common import Planner, sellable_seats
 
-SALES_PER_MINUTE = 0.01  # share of a flight's capacity sold per minute
+SALES_PER_MINUTE = MARKET_SALES_PER_MINUTE  # share of a flight's capacity sold per minute (config.py)
 REPLAY_FAILED = "planned seats were no longer available"
 
 
-def _sold(rng: random.Random, capacity: int, staleness_minutes: int) -> int:
-    return rng.randint(0, 2 * round(SALES_PER_MINUTE * capacity * staleness_minutes))
+def _sold(rng: random.Random, capacity: int, staleness_minutes: int, rate: float | None = None) -> int:
+    return rng.randint(0, 2 * round((SALES_PER_MINUTE if rate is None else rate) * capacity * staleness_minutes))
 
 
 def plan(
@@ -44,6 +45,7 @@ def plan(
     hidden_fraction: float = 0.3,
     time_limit_s: float = 10.0,
     retries: int = 0,
+    sales_per_minute: float | None = None,
 ) -> dict[str, Assignment]:
     """Plan `pnrs` (default: every group) on a stale, partly hidden view of `free` (the true seats), then
     confirm the plan against `free`. Groups whose seats had gone are retried up to `retries` times, then
@@ -53,7 +55,7 @@ def plan(
     hidden: set[str] = set()
     for fid in sorted(sc.flights):  # sorted: the draws do not depend on dict order
         f = sc.flights[fid]
-        snapshot[fid] = free.get(fid, 0) + _sold(rng, f.capacity, staleness_minutes)
+        snapshot[fid] = free.get(fid, 0) + _sold(rng, f.capacity, staleness_minutes, sales_per_minute)
         if f.carrier != planner.original and rng.random() < hidden_fraction:
             hidden.add(fid)  # a partner that does not share stays hidden on every retry
     planner.hidden_flights = hidden  # for the inventory-revealed metric
@@ -64,7 +66,7 @@ def plan(
     for attempt in range(retries + 1):
         if attempt:  # a new snapshot of what is left, as stale as the first
             retry_rng = random.Random(sc.seed * 7919 + 13 + 104729 * attempt)
-            snapshot = {fid: left.get(fid, 0) + _sold(retry_rng, sc.flights[fid].capacity, staleness_minutes) for fid in sorted(sc.flights)}
+            snapshot = {fid: left.get(fid, 0) + _sold(retry_rng, sc.flights[fid].capacity, staleness_minutes, sales_per_minute) for fid in sorted(sc.flights)}
         planned, _ = oracle.plan(
             sc, planner, free=snapshot, time_limit_s=time_limit_s, visible=lambda f: f.flight_id not in hidden, pnrs=todo
         )
