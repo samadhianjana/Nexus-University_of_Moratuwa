@@ -233,3 +233,13 @@ def test_run_on_real_flights_without_the_data_fails_cleanly(tmp_path, monkeypatc
     monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
     r = client.post("/api/runs", json={"seed": 1, "passengers": 30, "data_source": "bts"})
     assert r.status_code == 400 and "data/README.md" in r.json()["detail"]
+
+
+def test_runs_accept_the_federation_options():
+    r = client.post(
+        "/api/runs",
+        json={"seed": 1, "passengers": 30, "hub_cancellations": 2, "outage_minutes": 10, "background_sales_per_minute": 0.002,
+              "matching": "greedy", "reserve_release": False, "vouchers": False, "group_splitting": False},
+    )
+    assert r.status_code == 200, r.text
+    assert client.post("/api/runs", json={"hub_cancellations": 9}).status_code == 422

@@ -17,6 +17,13 @@ const INITIAL = {
   message_delay_seconds: 0,
   economy_seat_cap: "",
   economy_price_cap: "",
+  hub_cancellations: 1,
+  outage_minutes: 0,
+  market_sales_pct: 0,
+  matching: "optimal",
+  reserve_release: true,
+  vouchers: true,
+  group_splitting: true,
 };
 
 const orNull = (v) => (v === "" || v == null ? null : Number(v));
@@ -50,6 +57,13 @@ export default function ScenarioControls({ onStart, error }) {
       message_delay_seconds: Number(form.message_delay_seconds),
       economy_seat_cap: orNull(form.economy_seat_cap),
       economy_price_cap: orNull(form.economy_price_cap),
+      hub_cancellations: Number(form.hub_cancellations),
+      outage_minutes: Number(form.outage_minutes),
+      background_sales_per_minute: Number(form.market_sales_pct) / 100,
+      matching: form.matching,
+      reserve_release: form.reserve_release,
+      vouchers: form.vouchers,
+      group_splitting: form.group_splitting,
     });
   };
 
@@ -103,6 +117,22 @@ export default function ScenarioControls({ onStart, error }) {
           </select>
         </label>
         <label>
+          Airlines hit at once (hub-wide)
+          <select value={form.hub_cancellations} onChange={set("hub_cancellations")}>
+            {[1, 2, 3].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Exchange down for (min)
+          <input type="number" min="0" max="120" value={form.outage_minutes} onChange={set("outage_minutes")} />
+        </label>
+        <label>
+          Seats sold meanwhile (% of capacity per min)
+          <input type="number" min="0" max="5" step="0.1" value={form.market_sales_pct} onChange={set("market_sales_pct")} />
+        </label>
+        <label>
           Flights losing seats
           <select value={form.seat_loss_events} onChange={set("seat_loss_events")}>
             {[0, 1, 2, 3].map((n) => (
@@ -151,6 +181,22 @@ export default function ScenarioControls({ onStart, error }) {
             <option value="deadline_first">earliest deadline</option>
             <option value="fifo">booking order</option>
           </select>
+        </label>
+        <label>
+          Matching each round
+          <select value={form.matching} onChange={set("matching")}>
+            <option value="optimal">optimal (CP-SAT)</option>
+            <option value="greedy">greedy, priority order</option>
+          </select>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={form.reserve_release} onChange={set("reserve_release")} /> Airlines may sell reserve seats at a premium
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={form.vouchers} onChange={set("vouchers")} /> Overnight compensation (passenger asks)
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={form.group_splitting} onChange={set("group_splitting")} /> Group splitting with consent
         </label>
         <label>
           Economy partner seat cap

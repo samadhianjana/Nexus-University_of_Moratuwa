@@ -10,8 +10,9 @@ const COLOURS = {
   single_agent: "#7c3aed",
   fifo: "#6b7280",
   stale_central: "#b91c1c",
+  airlines_alone: "#d97706",
 };
-const ORDER = ["flightrescue", "oracle", "single_agent", "fifo", "stale_central"];
+const ORDER = ["flightrescue", "oracle", "single_agent", "airlines_alone", "fifo", "stale_central"];
 const byOrder = (a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b);
 
 const METRICS = [
@@ -19,6 +20,9 @@ const METRICS = [
   ["total_cost", "Total cost"],
   ["delay_gini", "Delay inequality (Gini)"],
   ["messages_exchanged", "Messages"],
+  ["inventory_revealed_pct", "Inventory revealed (%)"],
+  ["passengers_replanned", "Passengers replanned"],
+  ["partner_surplus", "Partner airline surplus"],
 ];
 
 const fmt = (v, d = 2) => (v == null || Number.isNaN(v) ? "–" : Number(v).toFixed(d));
