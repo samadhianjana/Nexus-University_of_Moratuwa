@@ -84,6 +84,16 @@ class Assignment:
     itinerary: Itinerary | None = None
     delay_minutes: int = 0
     note: str = ""
+    # A group split across itineraries (with its consent and the controller's approval): one entry per part,
+    # {"size": passengers, "itinerary": Itinerary}. Empty for the usual whole-group plan; `itinerary` is then
+    # the plan, and for a split it is the first part's.
+    parts: list[dict] = field(default_factory=list)
+
+    def pieces(self, group_size: int) -> list[tuple[Itinerary, int]]:
+        """(itinerary, passengers) for every part of the plan: the whole group on `itinerary`, or each split part."""
+        if self.parts:
+            return [(p["itinerary"], int(p["size"])) for p in self.parts]
+        return [(self.itinerary, group_size)] if self.itinerary else []
 
     def to_dict(self) -> dict:
         d = asdict(self)

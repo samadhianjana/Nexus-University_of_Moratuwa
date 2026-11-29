@@ -53,12 +53,19 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             seat_loss_fraction=args.seat_loss_fraction,
             preferences=args.preferences,
             failed_passenger_fraction=args.failed_passengers,
+            hub_cancellations=args.hub_cancellations,
+            outage_minutes=args.outage_minutes,
             protocol=ProtocolConfig(
                 message_loss_probability=args.message_loss,
                 message_delay_seconds=args.message_delay,
                 priority=args.priority,
                 economy_seat_cap=args.economy_seat_cap,
                 economy_price_cap=args.economy_price_cap,
+                background_sales_per_minute=args.market_sales,
+                matching=args.matching,
+                reserve_release=not args.no_reserve_release,
+                vouchers=not args.no_vouchers,
+                group_splitting=not args.no_splitting,
             ),
         ),
         db=get_db(),
@@ -78,7 +85,7 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
     seeds = list(range(args.seeds))
     if args.matrix or args.quick:
         rows = run_matrix(
-            seeds, scenario_matrix(quick=args.quick, data_source=args.data_source), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
+            seeds, scenario_matrix(quick=args.quick, data_source=args.data_source, scale=args.scale), ablations=args.ablations, db=get_db(), auto_approve=not args.no_auto_approve, progress=lambda m: print(m, flush=True)
         )
         print(json.dumps(summarise_by_scenario(rows), indent=2))
     else:
@@ -148,6 +155,13 @@ def main() -> None:
     r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])
     r.add_argument("--economy-seat-cap", type=int, default=None, help="max seats on one economy interline partner")
     r.add_argument("--economy-price-cap", type=float, default=None, help="max transfer price per seat on economy partners")
+    r.add_argument("--hub-cancellations", type=int, default=1, choices=[1, 2, 3], help="carriers' flights cancelled at once")
+    r.add_argument("--outage-minutes", type=int, default=0, help="the exchange is down this long when the disruption hits")
+    r.add_argument("--market-sales", type=float, default=0.0, help="share of capacity other customers buy per minute meanwhile")
+    r.add_argument("--matching", choices=["optimal", "greedy"], default="optimal", help="how each round matches groups to seats")
+    r.add_argument("--no-reserve-release", action="store_true", help="airlines never sell reserve seats")
+    r.add_argument("--no-vouchers", action="store_true", help="no overnight compensation")
+    r.add_argument("--no-splitting", action="store_true", help="never split a group")
     r.add_argument("--message-loss", type=float, default=0.0, help="probability a request to an agent is lost")
     r.add_argument("--message-delay", type=float, default=0.0, help="mean message latency in seconds")
     r.set_defaults(func=cmd_simulate)
@@ -158,6 +172,7 @@ def main() -> None:
     b.add_argument("--data-source", choices=["synthetic", "bts"], default="synthetic", help="bts: run the matrix on real flights")
     b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress, information sweep)")
     b.add_argument("--quick", action="store_true", help="a small matrix for a fast check")
+    b.add_argument("--scale", action="store_true", help="with --matrix: also the 1000-passenger and 900-passenger hub cases")
     b.add_argument("--no-auto-approve", action="store_true", help="leave escalated plans pending (they count as unrecovered)")
     b.add_argument("--ablations", action="store_true", help="also run the ablation variants")
     b.set_defaults(func=cmd_benchmark)

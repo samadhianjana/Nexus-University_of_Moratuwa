@@ -78,6 +78,17 @@ def read_bts_day(path: Path | None = None, date: str | None = None, cache_dir: P
     `data/processed/bts_<date>.csv`, so the big file is read once per date.
     """
     cache_dir = Path(cache_dir) if cache_dir else PROCESSED_DATA_DIR
+    if date is None and not Path(path or RAW_DATA_DIR / "bts_ontime.csv").exists():
+        # No date and no raw file: use the slice `prepare-data` cut, when there is exactly one. Without this,
+        # the data README's steps (prepare-data with --date, then simulate) failed unless the date was in .env.
+        slices = sorted(cache_dir.glob("bts_*.csv")) if cache_dir.exists() else []
+        if len(slices) == 1:
+            date = slices[0].stem[len("bts_") :]
+        elif len(slices) > 1:
+            raise ValueError(
+                f"several cached BTS days in {cache_dir} ({', '.join(s.stem[4:] for s in slices)}): "
+                "set FLIGHTRESCUE_BTS_DATE or pass --date"
+            )
     if date is not None:
         cached = cache_dir / f"bts_{date}.csv"
         if cached.exists():  # the small slice is enough: the big raw file does not have to be present

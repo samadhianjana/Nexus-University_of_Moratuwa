@@ -118,3 +118,56 @@ def test_oracle_always_returns_a_plan_even_with_almost_no_time():
 
 def test_fifo_costs_are_priced_like_the_other_methods():
     assert fifo.solve(generate_scenario(1, 90))["total_cost"] > 0
+
+
+def test_public_view_hides_private_preferences_and_passengers_confirm():
+    from flightrescue.baselines import single_agent
+    from flightrescue.baselines.common import Planner, public_scenario, sellable_seats, with_passenger_confirmation
+    from flightrescue.data.generator import generate_scenario
+
+    sc = generate_scenario(3, 90, True)
+    view = public_scenario(sc)
+    assert all(g.deadline is None and not g.prefers_refund and g.overnight_ok for g in view.groups.values())
+    assert any(g.deadline is not None for g in sc.groups.values())  # the real scenario is untouched
+    planner = Planner(sc)
+    out = with_passenger_confirmation(single_agent.plan)(sc, planner, sellable_seats(sc))
+    for pnr, a in out.items():
+        g = sc.groups[pnr]
+        if g.prefers_refund:
+            assert a.status == "refund"
+        if a.status == "rebooked":  # every delivered plan was accepted by the passenger's real preferences
+            assert planner._agents[pnr].acceptable(a.itinerary)[0]
+            assert g.deadline is None or a.itinerary.arrival <= g.deadline
+    assert planner.metrics(out)["hard_constraint_violations"] == 0
+
+
+def test_hub_disruption_cancels_several_carriers_and_keeps_the_base_scenario():
+    from flightrescue.data.generator import disrupted_flights, generate_scenario, original_carrier, recovery_start
+
+    base = generate_scenario(0, 90, True)
+    hub = generate_scenario(0, 90, True, hub_cancellations=3)
+    cancelled = disrupted_flights(hub)
+    assert len(cancelled) == 3 and len({hub.flights[f].carrier for f in cancelled}) == 3
+    assert sum(g.size for g in hub.groups.values()) == 270
+    assert recovery_start(hub) == hub.flights[hub.disrupted_flight].dep
+    assert {original_carrier(hub, p) for p in hub.groups} == {hub.flights[f].carrier for f in cancelled}
+    for pnr, g in base.groups.items():  # the original passengers are untouched
+        assert hub.groups[pnr] == g
+
+
+def test_airlines_alone_is_the_single_agent_when_one_carrier_is_disrupted():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("n090_high", 90, True)
+    a, b = run_method("airlines_alone", 1, sc), run_method("single_agent", 1, sc)
+    assert a["recovered_pct"] == b["recovered_pct"] and a["total_cost"] == b["total_cost"]
+
+
+def test_hub_disruption_runs_every_method_without_violations():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("hub_3", 30, True, options={"hub_cancellations": 3})
+    for m in ("flightrescue", "airlines_alone", "single_agent", "oracle"):
+        r = run_method(m, 0, sc)
+        assert r["passengers_total"] == 90 and r["hard_constraint_violations"] == 0
+        assert r.get("rule_violations", 0) == 0

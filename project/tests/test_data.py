@@ -168,3 +168,12 @@ def test_synthetic_stays_the_default_and_bad_sources_are_rejected():
     assert generate_scenario(1, 30, source="synthetic").disrupted_flight == "AA100"
     with pytest.raises(ValueError, match="unknown data source"):
         generate_scenario(1, 30, source="faa")
+
+
+def test_read_day_without_a_date_uses_the_one_cached_slice(bts):
+    # data/README.md: prepare-data with --date, then simulate with no date set and no raw .csv
+    path, cache = bts
+    first = loaders.read_bts_day(path, DAY, cache)
+    path.unlink()
+    again = loaders.read_bts_day(path, None, cache)
+    assert len(again) == len(first)

@@ -52,6 +52,13 @@ class RunRequest(BaseModel):
     economy_price_cap: float | None = Field(None, ge=0)
     message_loss_probability: float = Field(0.0, ge=0.0, le=1.0)
     message_delay_seconds: float = Field(0.0, ge=0.0)
+    hub_cancellations: int = Field(1, ge=1, le=3)  # flights of different carriers cancelled at once
+    outage_minutes: int = Field(0, ge=0, le=120)  # the coordinator is down when the disruption hits
+    background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
+    matching: Literal["optimal", "greedy"] = "optimal"
+    reserve_release: bool = True
+    vouchers: bool = True
+    group_splitting: bool = True
     weights_preset: str = "passenger_first"
     weights: dict[str, float] | None = None
 
@@ -112,6 +119,8 @@ def start_run(req: RunRequest) -> dict:
                 seat_loss_fraction=req.seat_loss_fraction,
                 preferences=req.preferences,
                 failed_passenger_fraction=req.failed_passenger_fraction,
+                hub_cancellations=req.hub_cancellations,
+                outage_minutes=req.outage_minutes,
                 weights=weights,
                 protocol=ProtocolConfig(
                     priority=req.priority,
@@ -119,6 +128,11 @@ def start_run(req: RunRequest) -> dict:
                     economy_price_cap=req.economy_price_cap,
                     message_loss_probability=req.message_loss_probability,
                     message_delay_seconds=req.message_delay_seconds,
+                    background_sales_per_minute=req.background_sales_per_minute,
+                    matching=req.matching,
+                    reserve_release=req.reserve_release,
+                    vouchers=req.vouchers,
+                    group_splitting=req.group_splitting,
                 ),
             ),
             db=get_db(),

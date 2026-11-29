@@ -115,3 +115,24 @@ def test_the_metric_keys_are_stable():
         "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
         "hard_constraint_violations", "messages_exchanged",
     }  # fmt: skip
+
+
+def test_airline_economics_counts_partner_seats_and_balances_the_ledger():
+    from flightrescue.data.generator import generate_scenario
+    from flightrescue.evaluation.economics import airline_economics
+    from flightrescue.models import Assignment, Itinerary
+
+    sc = generate_scenario(0, 30, False)
+    free = {fid: f.seats_free for fid, f in sc.flights.items()}
+    partner = next(f for f in sc.flights.values() if f.carrier == "UA" and (f.origin, f.dest) == ("ORD", "SFO"))
+    pnr, g = next(iter(sc.groups.items()))
+    base = sc.airline_costs["UA"]["base_transfer_price"]
+    a = {pnr: Assignment(pnr, "rebooked", Itinerary(pnr, [partner.flight_id], partner.arr, ["UA"], base), 0)}
+    e = airline_economics(sc, a, free)
+    assert e["interline_seats"] == g.size
+    assert e["partner_revenue"] == round(base * g.size, 2)
+    assert 0 < e["partner_displacement_cost"] < e["partner_revenue"]
+    assert e["interline_balance"] == {"AA": -g.size, "UA": g.size}
+    own = next(f for f in sc.flights.values() if f.carrier == "AA" and f.flight_id != sc.disrupted_flight and f.dest == "SFO")
+    b = {pnr: Assignment(pnr, "rebooked", Itinerary(pnr, [own.flight_id], own.arr, ["AA"], 100.0), 0)}
+    assert airline_economics(sc, b, free)["interline_seats"] == 0  # own flight: no transfer

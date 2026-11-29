@@ -11,7 +11,7 @@ KEYS = set(compute_metrics({}, {}, [], 0))
 
 def test_every_method_runs_on_every_seed_of_every_scenario():
     rows = runner.run_matrix([0, 1], SMALL, db=None)
-    methods = {"flightrescue", "fifo", "single_agent", "oracle", "stale_central", "stale_central_retry"}
+    methods = {"flightrescue", "fifo", "single_agent", "single_agent_informed", "oracle", "stale_central", "stale_central_retry", "airlines_alone"}
     for sc in ("small_normal", "small_high"):
         for seed in (0, 1):
             assert {r["method"] for r in rows if r["scenario"] == sc and r["seed"] == seed} == methods
@@ -151,3 +151,31 @@ def test_matrix_can_run_on_real_flights(tmp_path, monkeypatch):
     rows = runner.run_matrix([0, 1], [runner.Scenario("bts_n030_normal", 30, data_source="bts")])
     assert {r["method"] for r in rows} == {"flightrescue", *runner.BASELINES}
     assert all(r["hard_constraint_violations"] == 0 and r["passengers_total"] == 30 for r in rows)
+
+
+def test_inventory_revealed_is_lower_for_the_federated_system():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("n090_high", 90, True)
+    fr = run_method("flightrescue", 0, sc)
+    central = run_method("single_agent", 0, sc)
+    oracle = run_method("oracle", 0, sc)
+    assert 0 < fr["inventory_revealed_pct"] < central["inventory_revealed_pct"] <= oracle["inventory_revealed_pct"] == 100.0
+
+
+def test_verifier_ablation_lets_rule_breaking_plans_through():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("prefs_strict", 90, True, options={"preferences": "strict"})
+    assert run_method("flightrescue", 1, sc)["rule_violations"] == 0
+    assert run_method("flightrescue_no_verifier_no_passengers", 1, sc)["rule_violations"] > 0
+
+
+def test_scale_scenarios_are_optional_and_the_oracle_reports_its_status():
+    from flightrescue.evaluation.runner import Scenario, run_method, scale_scenarios, scenario_matrix
+
+    names = {s.name for s in scale_scenarios()}
+    assert {"n1000_normal", "hub_3_x300_normal"} <= names
+    assert not names & {s.name for s in scenario_matrix()}
+    assert names <= {s.name for s in scenario_matrix(scale=True)}
+    assert run_method("oracle", 0, Scenario("small", 30, False))["solver_status"] == "OPTIMAL"

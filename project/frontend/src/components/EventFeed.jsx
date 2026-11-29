@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import Icon from "./Icon.jsx";
 
 const TYPE_CLASS = {
   DISRUPTION_NOTICE: "bad",
@@ -13,6 +14,8 @@ const TYPE_CLASS = {
   AGENT_RECOVERED: "good",
   SEAT_LOSS: "bad",
   PLAN_MODIFIED: "human",
+  AIRLINE_OFFER: "info",
+  CALL_FOR_CAPACITY: "info",
 };
 
 function summary(e) {
@@ -21,6 +24,7 @@ function summary(e) {
   if (p.seats_lost != null) return `${p.flight_id} lost ${p.seats_lost} seats, ${p.affected_pnrs} groups replanned`;
   if (p.from && p.to) return `${p.pnr}: ${p.from.join(" → ")} changed to ${p.to.join(" → ")} by ${p.by}`;
   if (Array.isArray(p.flights)) return `${p.pnr ?? ""} ${p.flights.join(" → ")}${p.reason ? ` (${p.reason})` : ""}`;
+  if (p.voucher != null) return `${p.pnr} asks ${p.voucher} to accept an overnight flight`;
   if (p.flight_id) return `${p.flight_id} ${p.route ?? ""} ${p.seats != null ? `${p.seats} seats @ ${p.transfer_price}` : ""}`;
   if (p.pnr) return `${p.pnr}${p.reason ? `: ${p.reason}` : ""}`;
   if (p.round) return `round ${p.round}: ${p.groups} groups, ${p.flights} flights`;
@@ -38,36 +42,55 @@ export default function EventFeed({ events }) {
       .slice(-400)
       .reverse();
   }, [events, filter, pnr]);
-  const types = [...new Set(events.map((e) => e.type))];
+  const types = [...new Set(events.map((e) => e.type))].sort();
 
   return (
-    <div className="feed">
-      <div className="feed-head">
-        <h2>Negotiation log ({events.length})</h2>
-        <input
-          type="search"
-          placeholder="passenger group or agent"
-          value={pnr}
-          onChange={(e) => setPnr(e.target.value)}
-          aria-label="filter by passenger group or agent"
-        />
-        <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="">all messages</option>
-          {types.map((t) => (
-            <option key={t}>{t}</option>
-          ))}
-        </select>
+    <section className="card" aria-labelledby="log-title">
+      <div className="card-head">
+        <div className="title">
+          <Icon name="list" />
+          <h2 id="log-title">Negotiation log</h2>
+          <span className="chip">{events.length.toLocaleString()} messages</span>
+        </div>
+        <div className="feed-tools">
+          <input
+            type="search"
+            placeholder="Filter by group or agent"
+            value={pnr}
+            onChange={(e) => setPnr(e.target.value)}
+            aria-label="Filter by passenger group or agent"
+          />
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter by message type">
+            <option value="">All message types</option>
+            {types.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </div>
       </div>
-      <ol>
-        {shown.map((e) => (
-          <li key={e.seq} className={TYPE_CLASS[e.type] || ""}>
-            <span className="seq">#{e.seq}</span>
-            <span className="type">{e.type}</span>
-            <span className="sender">{e.sender}</span>
-            <span className="body">{summary(e)}</span>
-          </li>
-        ))}
-      </ol>
-    </div>
+      {shown.length === 0 ? (
+        <div className="empty">
+          <Icon name="inbox" size={32} />
+          <span>{events.length ? "No messages match the filters." : "Protocol messages appear here as the agents negotiate."}</span>
+        </div>
+      ) : (
+        <ol className="log" aria-live="off">
+          {shown.map((e) => (
+            <li key={e.seq}>
+              <span className="seq">#{e.seq}</span>
+              <span>
+                <span className={`chip ${TYPE_CLASS[e.type] || ""}`}>{e.type}</span>
+              </span>
+              <span className="sender" title={e.sender}>
+                {e.sender}
+              </span>
+              <span className="body" title={summary(e)}>
+                {summary(e)}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }

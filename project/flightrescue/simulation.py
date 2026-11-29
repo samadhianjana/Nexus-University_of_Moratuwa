@@ -14,8 +14,8 @@ from .agents import (
     RecoveryExchangeCoordinator,
 )
 from .bus import EventBus, NetworkModel
-from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import Scenario, apply_preferences, generate_scenario
+from .config import MARKET_SALES_PER_MINUTE, RUNS_DIR, ObjectiveWeights, ProtocolConfig
+from .data.generator import Scenario, apply_preferences, disrupted_flights, generate_scenario, recovery_start
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -38,6 +38,11 @@ class RunOptions:
     seat_loss_events: int = 0  # busiest flights that lose inventory after round 1
     seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
     preferences: str = "mixed"  # passenger flexibility: "mixed", "strict" or "flexible" (data/generator.py)
+    hub_cancellations: int = 1  # flights of different carriers cancelled at once (a hub-wide disruption)
+    # The coordinator is down for this long when the disruption hits; it fails over after
+    # protocol.failover_minutes, while other customers buy seats at outage_sales_per_minute of capacity.
+    outage_minutes: int = 0
+    outage_sales_per_minute: float = MARKET_SALES_PER_MINUTE
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
@@ -51,7 +56,10 @@ class Simulation:
         self.metrics: dict = {}
         self.db = db
         self.scenario: Scenario = apply_preferences(
-            generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source), opts.preferences
+            generate_scenario(
+                opts.seed, opts.passengers, opts.high_load, source=opts.data_source, hub_cancellations=opts.hub_cancellations
+            ),
+            opts.preferences,
         )
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
@@ -96,6 +104,7 @@ class Simulation:
         self.coordinator.on_round_start = self._round_start
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
+        self.seats_sold_to_market = 0  # free seats other customers bought during the negotiation
 
     # ------------------------------------------------------------------
 
@@ -119,8 +128,49 @@ class Simulation:
         if o.failed_airline in self.airlines and o.failed_airline_round > 1 and round_no == o.failed_airline_round:
             self.airlines[o.failed_airline].failed = True  # goes silent in the middle of the negotiation
 
+    def _outage(self) -> int:
+        """The coordinator is down when the disruption hits; another party takes over after the failover time.
+        Returns the minutes lost. Other customers buy free seats meanwhile (same draw as the central outage)."""
+        from .evaluation.stress import market_sales
+
+        lost = int(min(self.opts.outage_minutes, self.opts.protocol.failover_minutes))
+        self.bus.publish(
+            Message(
+                type=MessageType.AGENT_FAILURE,
+                sender="simulator",
+                payload={"agent": "coordinator", "round": 0, "reason": f"exchange down; failover after {lost} min"},
+            )
+        )
+        sold = market_sales(self.scenario, lost, self.opts.outage_sales_per_minute, random.Random(self.opts.seed * 613 + 5))
+        for fid, n in sold.items():
+            n = min(n, self.holds.free_seats(fid))
+            if n > 0:
+                self.holds.lose_seats(fid, n)
+                self.seats_sold_to_market += n
+        return lost
+
+    def _market_sales(self, round_no: int) -> None:
+        """Other customers buy free seats while the round ran (ProtocolConfig.background_sales_per_minute).
+        Each flight sells a random number of its unheld free seats, on average rate x capacity x round length.
+        Holds and bookings are never taken: that is what holding seats during a negotiation buys."""
+        rate = self.opts.protocol.background_sales_per_minute
+        if rate <= 0:
+            return
+        rng = random.Random(self.opts.seed * 7907 + 31 * round_no + len(self.bus))
+        minutes = self.opts.protocol.round_minutes
+        for fid in sorted(self.scenario.flights):
+            f = self.scenario.flights[fid]
+            if f.cancelled:
+                continue
+            want = rng.randint(0, 2 * round(rate * f.capacity * minutes))
+            sold = min(want, self.holds.free_seats(fid))
+            if sold > 0:
+                self.holds.lose_seats(fid, sold)  # never bumps: only free seats are sold
+                self.seats_sold_to_market += sold
+
     def _round_end(self, round_no: int) -> list[str]:
-        """Inject seat loss once, after the first round, when plans already hold seats."""
+        """Other customers' sales after every round; seat loss once, after the first round."""
+        self._market_sales(round_no)
         if round_no != 1 or self._seat_loss_done or self.opts.seat_loss_events <= 0:
             return []
         self._seat_loss_done = True
@@ -207,7 +257,6 @@ class Simulation:
 
     def _run(self) -> dict:
         sc = self.scenario
-        disrupted = sc.flights[sc.disrupted_flight]
         self.bus.publish(
             Message(
                 type=MessageType.RUN_STARTED,
@@ -215,8 +264,12 @@ class Simulation:
                 payload={"seed": sc.seed, "passengers": self.opts.passengers, "groups": len(sc.groups), "simulated": True},
             )
         )
-        self.cancel_flight(disrupted.flight_id)
-        self.coordinator.recover(list(sc.groups), not_before=disrupted.dep)
+        for fid in disrupted_flights(sc):  # one flight, or several carriers' flights in a hub-wide disruption
+            self.cancel_flight(fid)
+        start = recovery_start(sc)
+        if self.opts.outage_minutes > 0:
+            start += self._outage()
+        self.coordinator.recover(list(sc.groups), not_before=start)
 
         for _ in range(max(self.opts.cancellations, 2 if self.opts.second_disruption else 1) - 1):
             used = Counter(
@@ -229,7 +282,7 @@ class Simulation:
                 break
             affected = self.cancel_flight(used.most_common(1)[0][0])
             self.coordinator.invalidate(affected)
-            self.coordinator.recover(affected, not_before=disrupted.dep)
+            self.coordinator.recover(affected, not_before=start)
 
         self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))

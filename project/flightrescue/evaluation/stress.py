@@ -24,10 +24,12 @@ central plan is made in one step, so there is no later round to fail in.
 
 from __future__ import annotations
 
+import random
 from collections import Counter
 from dataclasses import dataclass, fields
 from typing import Callable, Iterable
 
+from ..config import MARKET_SALES_PER_MINUTE
 from ..baselines.common import Planner, free_seats, reserves
 from ..data.generator import Scenario
 from ..models import Assignment
@@ -42,6 +44,10 @@ class StressEvents:
     seat_loss_events: int = 0
     seat_loss_fraction: float = 0.5
     failed_airline: str | None = None
+    # Central outage: the planning system is down for `outage_minutes` when the disruption hits. Recovery starts
+    # only after it, while the market sells seats (`outage_sales_per_minute` of capacity) and flights depart.
+    outage_minutes: int = 0
+    outage_sales_per_minute: float = MARKET_SALES_PER_MINUTE
 
     @classmethod
     def from_options(cls, options: dict) -> "StressEvents":
@@ -51,6 +57,17 @@ class StressEvents:
         if options.get("second_disruption"):
             ev.cancellations = max(ev.cancellations, 2)
         return ev
+
+
+def market_sales(sc: Scenario, minutes: float, rate: float, rng: random.Random) -> dict[str, int]:
+    """Seats other customers buy on each flight over `minutes` (mean rate x capacity x minutes, drawn as in
+    the stale-data planner). Shared by the central outage and the federated failover."""
+    out: dict[str, int] = {}
+    for fid in sorted(sc.flights):
+        f = sc.flights[fid]
+        if not f.cancelled:
+            out[fid] = rng.randint(0, 2 * round(rate * f.capacity * minutes))
+    return out
 
 
 def remaining_seats(sc: Scenario, free: dict[str, int], assignments: dict[str, Assignment]) -> dict[str, int]:
@@ -137,6 +154,11 @@ def run_central(
         for fid, f in sc.flights.items():
             if f.carrier == ev.failed_airline:
                 seats.free[fid] = 0
+    if ev.outage_minutes > 0:
+        sold = market_sales(sc, ev.outage_minutes, ev.outage_sales_per_minute, random.Random(sc.seed * 613 + 5))
+        for fid, n in sold.items():
+            seats.free[fid] = max(0, seats.free.get(fid, 0) - n)
+        planner.not_before += ev.outage_minutes  # flights that left during the outage are gone
     assignments = dict(plan(sc, planner, seats.bookable(sc, {}), None))
     if ev.seat_loss_events > 0:
         _lose_seats(sc, planner, plan, seats, assignments, ev)

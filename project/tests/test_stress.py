@@ -69,3 +69,23 @@ def test_preference_profiles():
 def test_the_simulation_applies_the_preference_profile():
     sim = Simulation(RunOptions(seed=0, passengers=30, preferences="strict", write_trace=False))
     assert all(g.deadline is not None for g in sim.scenario.groups.values())
+
+
+def test_central_outage_delays_the_central_plan_and_the_exchange_fails_over():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    calm = Scenario("calm", 90, True)
+    down = Scenario("down", 90, True, options={"outage_minutes": 30})
+    assert run_method("single_agent", 0, down)["recovered_pct"] <= run_method("single_agent", 0, calm)["recovered_pct"]
+    fr = run_method("flightrescue", 0, down)
+    assert fr["hard_constraint_violations"] == 0 and fr["seats_sold_to_market"] >= 0
+
+
+def test_one_market_sales_rate_for_every_method():
+    from flightrescue.baselines import stale_central
+    from flightrescue.config import MARKET_SALES_PER_MINUTE
+    from flightrescue.evaluation.stress import StressEvents
+    from flightrescue.simulation import RunOptions
+
+    assert stale_central.SALES_PER_MINUTE == MARKET_SALES_PER_MINUTE
+    assert StressEvents().outage_sales_per_minute == MARKET_SALES_PER_MINUTE == RunOptions().outage_sales_per_minute

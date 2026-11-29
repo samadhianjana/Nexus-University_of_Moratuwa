@@ -236,3 +236,31 @@ def test_runs_stay_safe_with_every_ablation():
             assert m["hard_constraint_violations"] == 0
             assert m["groups_split"] == 0
             assert m["passengers_total"] == 90
+
+
+def test_voucher_ask_only_for_overnight_and_never_for_assisted_or_deadline():
+    from flightrescue.agents.passenger import PassengerCoalitionAgent
+    from flightrescue.bus import EventBus
+    from flightrescue.models import Itinerary, PassengerGroup
+
+    def agent(**kw):
+        g = PassengerGroup("P1", 2, "ORD", "SFO", "AA100", 750, overnight_ok=False, delay_cost_per_min=1.0, **kw)
+        return PassengerCoalitionAgent(g, EventBus("t"))
+
+    late = Itinerary("P1", ["UA1"], 24 * 60 + 30, ["UA"], 200.0)
+    early = Itinerary("P1", ["UA2"], 900, ["UA"], 200.0)
+    assert agent().voucher_ask(late) == 2 * (100.0 + 50.0)
+    assert agent().voucher_ask(early) is None  # already acceptable
+    assert agent(accessibility=True).voucher_ask(late) is None
+    assert agent(deadline=800).voucher_ask(late) is None  # a deadline is never traded for money
+
+
+def test_vouchers_are_paid_and_counted_in_cost():
+    from flightrescue.evaluation.runner import Scenario, run_method
+
+    sc = Scenario("hub_3", 90, True, options={"hub_cancellations": 3})
+    on = run_method("flightrescue", 0, sc)
+    off = run_method("flightrescue", 0, Scenario("hub_3", 90, True, options={"hub_cancellations": 3}, protocol={"vouchers": False}))
+    assert on["voucher_passengers"] > 0 and on["vouchers_paid"] > 0
+    assert off["voucher_passengers"] == 0
+    assert on["recovered_pct"] >= off["recovered_pct"]

@@ -7,8 +7,11 @@ passenger data and does not compute the operational answer by itself.
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from typing import Any, Callable
+
+from ortools.sat.python import cp_model
 
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
@@ -62,6 +65,9 @@ class RecoveryExchangeCoordinator(Agent):
         # so the exchange never places more than that on a flight in one round.
         self._offer_left: dict[str, int] = {}
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
+        self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
+        self._partial: dict[str, list[Itinerary]] = {}  # this round's itineraries too small for the whole group
+        self.voucher_asks: dict[str, dict[tuple[str, ...], float]] = {}  # pnr -> itinerary -> compensation asked
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
         # Hooks the simulator uses to inject events during negotiation.
@@ -98,7 +104,7 @@ class RecoveryExchangeCoordinator(Agent):
             legs_list = [
                 legs
                 for legs in candidate_itineraries(graph, g.origin, g.dest, not_before, self.airport.connection_ok)
-                if all(self._interline_ok(f.carrier) for f in legs)
+                if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
             candidates[pnr] = legs_list
             for legs in legs_list:
@@ -119,6 +125,7 @@ class RecoveryExchangeCoordinator(Agent):
 
         # Passenger agents bid on itineraries whose every leg is offered
         bids: dict[str, list[Itinerary]] = {}
+        offered: dict[str, list[Itinerary]] = {}
         for pnr in pnrs:
             agent = self.passengers[pnr]
             its = []
@@ -133,16 +140,34 @@ class RecoveryExchangeCoordinator(Agent):
                             price=sum(offers[f.flight_id].transfer_price for f in legs),
                         )
                     )
+            # itineraries with some, but not enough, seats offered: only a split could use them
+            self._partial[pnr] = [
+                Itinerary(
+                    pnr=pnr,
+                    flight_ids=[f.flight_id for f in legs],
+                    arrival=legs[-1].arr,
+                    carriers=[f.carrier for f in legs],
+                    price=sum(offers[f.flight_id].transfer_price for f in legs),
+                )
+                for legs in candidates[pnr]
+                if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
+                and not all(offers[f.flight_id].seats >= agent.group.size for f in legs)
+            ]
             answered, ranked = self._call_agent(agent, lambda: agent.bid(its), round_no)
             if not answered:
                 continue  # unreachable passenger agent: no bid, no assignment this round
             bids[pnr] = ranked
+            offered[pnr] = its
             if agent.active and agent.group.prefers_refund:  # passenger agents off: no preferences, no refunds
                 self.assignments[pnr] = Assignment(pnr, "refund", note="passenger chose refund")
 
+        if self.protocol.vouchers:
+            self._voucher_bids(bids, offered)
+        open_pnrs = [p for p in pnrs if p not in self.assignments]
+        preferred = self._optimal_choices(open_pnrs, bids) if self.protocol.matching == "optimal" else {}
         progressed = False
-        for pnr in self._priority_order([p for p in pnrs if p not in self.assignments]):
-            if self._match(pnr, bids.get(pnr, []), not_before):
+        for pnr in self._priority_order(open_pnrs):
+            if self._match(pnr, bids.get(pnr, []), not_before, preferred.get(pnr)):
                 progressed = True
         return progressed or any(p in self.assignments for p in pnrs)
 
@@ -185,17 +210,30 @@ class RecoveryExchangeCoordinator(Agent):
         return False, None
 
     def _request_offers(self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int) -> list[Offer]:
-        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned), round_no)
+        # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so it
+        # may release reserve seats at a premium (an airline-side decision; the exchange never sees the reserve).
+        scarce = self.protocol.reserve_release and round_no > 1
+        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned, scarce=scarce), round_no)
+        if ok:
+            for o in offers:
+                self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
         return offers if ok else []
 
-    def _interline_ok(self, carrier: str) -> bool:
+    def _interline_ok(self, carrier: str, original: str | None = None) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
 
         TODO: honour "economy" agreements (cabin limits) and price/volume caps.
         """
-        if carrier == self.original_carrier:
+        original = original or self.original_carrier
+        if carrier == original:
             return True
-        return self.verifier.interline.get((self.original_carrier, carrier), "none") != "none"
+        return self.verifier.interline.get((original, carrier), "none") != "none"
+
+    def _carrier_of(self, pnr: str) -> str:
+        """The carrier the group was booked with. In a hub-wide disruption several carriers' passengers are
+        recovered together, and each group's own agreements decide which partners it may use."""
+        f = self.flights.get(self.passengers[pnr].group.original_flight)
+        return f.carrier if f is not None else self.original_carrier
 
     def _priority_order(self, pnrs: list[str]) -> list[str]:
         """Order in which groups get first pick of seats. Set by `ProtocolConfig.priority`."""
@@ -221,9 +259,10 @@ class RecoveryExchangeCoordinator(Agent):
         cap_price = self.protocol.economy_price_cap
         if cap_seats is None and cap_price is None:
             return ""
+        original = self._carrier_of(group.pnr)
         for fid in it.flight_ids:
             carrier = self.flights[fid].carrier
-            if carrier == self.original_carrier or self.verifier.interline.get((self.original_carrier, carrier)) != "economy":
+            if carrier == original or self.verifier.interline.get((original, carrier)) != "economy":
                 continue
             quote = self._quotes.get(fid)
             if cap_price is not None and quote is not None and quote.transfer_price > cap_price:
@@ -242,10 +281,92 @@ class RecoveryExchangeCoordinator(Agent):
         for fid in it.flight_ids:
             self._offer_left[fid] -= seats
 
-    def _match(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
+    VOUCHER_OPTIONS = 3  # compensated itineraries a group may bid on
+
+    def _voucher_bids(self, bids: dict[str, list[Itinerary]], offered: dict[str, list[Itinerary]]) -> None:
+        """Groups that found nothing acceptable are asked what compensation would make them take an overnight
+        itinerary. Each ask is the passenger agent's own (private) price; it is added to the itinerary's price per
+        seat, so J(R), the cost metrics and the controller's threshold all see it."""
+        for pnr, ranked in bids.items():
+            if ranked or pnr in self.assignments:
+                continue
+            agent = self.passengers[pnr]
+            asks = [(it, agent.voucher_ask(it)) for it in offered.get(pnr, [])]
+            asks = sorted(((it, a) for it, a in asks if a is not None), key=lambda p: (p[1], p[0].arrival))
+            if not asks:
+                continue
+            size = agent.group.size
+            chosen = []
+            for it, ask in asks[: self.VOUCHER_OPTIONS]:
+                self.voucher_asks.setdefault(pnr, {})[tuple(it.flight_ids)] = ask
+                chosen.append(dataclasses.replace(it, price=round(it.price + ask / size, 2)))
+            bids[pnr] = chosen
+            self.send(
+                MessageType.PASSENGER_BID,
+                {"pnr": pnr, "size": size, "preferred": [i.flight_ids for i in chosen], "voucher": asks[0][1]},
+                "coordinator",
+            )
+
+    def vouchers_paid(self) -> tuple[int, float]:
+        """(passengers, total compensation) for the delivered plans that carry a voucher."""
+        pax, total = 0, 0.0
+        for pnr, a in self.assignments.items():
+            if a.status == "rebooked" and a.itinerary:
+                ask = self.voucher_asks.get(pnr, {}).get(tuple(a.itinerary.flight_ids))
+                if ask is not None:
+                    pax += self.passengers[pnr].group.size
+                    total += ask
+        return pax, round(total, 2)
+
+    MATCH_OPTIONS = 12  # bids per group considered by the round's assignment model
+    MATCH_TIME_LIMIT = 2.0
+
+    def _optimal_choices(self, pnrs: list[str], bids: dict[str, list[Itinerary]]) -> dict[str, Itinerary]:
+        """One CP-SAT assignment for the round: each group gets at most one of its own bids, no flight gets more
+        seats than its airline offered this round, and the sum of J(R) terms (stranded passengers first) is
+        minimised. Only offers and bids are used, so no party's private state is needed. Returns the chosen
+        itinerary per group; groups left out are still tried by `_match` in priority order on what is left."""
+        m = cp_model.CpModel()
+        use: dict[str, list[tuple[int, Itinerary]]] = defaultdict(list)
+        chosen: dict[str, list[tuple[Itinerary, cp_model.IntVar]]] = {}
+        terms = []
+        for pnr in pnrs:
+            group = self.passengers[pnr].group
+            opts = bids.get(pnr, [])[: self.MATCH_OPTIONS]
+            if not opts:
+                continue
+            xs = []
+            for k, it in enumerate(opts):
+                if any(self._offer_left.get(f, 0) < group.size for f in it.flight_ids):
+                    continue
+                x = m.NewBoolVar(f"x_{pnr}_{k}")
+                xs.append((it, x))
+                # served groups avoid the stranded penalty, so the model gains w.stranded * size by serving one
+                terms.append(round((itinerary_cost(group, it, self.weights) - self.weights.stranded * group.size) * 100) * x)
+                for f in it.flight_ids:
+                    use[f].append((group.size, x))
+            if xs:
+                m.AddAtMostOne(x for _, x in xs)
+                chosen[pnr] = xs
+        if not chosen:
+            return {}
+        for f, users in use.items():
+            m.Add(sum(size * x for size, x in users) <= self._offer_left.get(f, 0))
+        m.Minimize(sum(terms))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_search_workers = 1  # repeatable
+        solver.parameters.max_time_in_seconds = self.MATCH_TIME_LIMIT
+        status = solver.Solve(m)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return {}
+        return {pnr: it for pnr, xs in chosen.items() for it, x in xs if solver.Value(x)}
+
+    def _match(self, pnr: str, ranked: list[Itinerary], not_before: int, preferred: Itinerary | None = None) -> bool:
         group = self.passengers[pnr].group
-        # Coordinator ranks the passenger's acceptable options by J(R)
+        # Coordinator ranks the passenger's acceptable options by J(R); the round's assignment goes first
         options = sorted(ranked[: self.OPTIONS_PER_ROUND], key=lambda it: itinerary_cost(group, it, self.weights))
+        if preferred is not None:
+            options = [preferred] + [it for it in options if it.flight_ids != preferred.flight_ids]
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
         for it in options:
             if any(self._offer_left.get(fid, 0) < group.size for fid in it.flight_ids):
@@ -265,7 +386,7 @@ class RecoveryExchangeCoordinator(Agent):
                 continue
             self.send(MessageType.SEAT_HOLD, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "ttl": ttl})
 
-            violations = self.verifier.check_itinerary(group, it, self.original_carrier, not_before, committed)
+            violations = self.verifier.check_itinerary(group, it, self._carrier_of(pnr), not_before, committed)
             self.send(
                 MessageType.CONSTRAINT_CHECK,
                 {"pnr": pnr, "ok": not violations, "violations": [v.__dict__ for v in violations]},
@@ -297,7 +418,59 @@ class RecoveryExchangeCoordinator(Agent):
                 self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
                 return True
             self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "hold expired before commit"})
+        if self.protocol.group_splitting and group.size > 1:
+            return self._try_split(pnr, ranked, not_before)
         return False
+
+    def _try_split(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
+        """No single itinerary fits the whole group: ask the passenger agent for a split (it needs the group's
+        consent) over the seats still offered this round, hold every part atomically, check each part, and send
+        it to the controller. Returns True if a split is waiting for approval."""
+        agent = self.passengers[pnr]
+        group = agent.group
+        candidates = list(ranked) + [it for it in self._partial.get(pnr, []) if it.flight_ids not in [r.flight_ids for r in ranked]]
+        ranked = candidates
+        seats_left = [(it, min(self._offer_left.get(f, 0) for f in it.flight_ids)) for it in candidates]
+        proposal = agent.propose_split(seats_left)
+        if not proposal:
+            return False
+        by_flights = {tuple(it.flight_ids): it for it in ranked}
+        parts = [(by_flights[tuple(p["flight_ids"])], int(p["size"])) for p in proposal["parts"]]
+        legs: dict[str, int] = defaultdict(int)
+        for it, n in parts:
+            for fid in it.flight_ids:
+                legs[fid] += n
+        if any(n > self._offer_left.get(fid, 0) for fid, n in legs.items()):
+            # parts sharing a leg together need more seats on it than the airline offered this round
+            self.send(MessageType.REJECT, {"pnr": pnr, "reason": "split needs more seats than offered on a shared leg"})
+            return False
+        hold_id = self.holds.try_hold(pnr, sorted(legs.items()), APPROVAL_HOLD_TTL)
+        if hold_id is None:
+            self.send(MessageType.REJECT, {"pnr": pnr, "reason": "seat race: split hold conflict"})
+            return False
+        committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
+        for it, _ in parts:
+            violations = self.verifier.check_itinerary(group, it, self._carrier_of(pnr), not_before, committed)
+            if violations:
+                self.holds.release(hold_id)
+                self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "constraint violation in split"})
+                return False
+        for it, n in parts:
+            self._use_offer(it, n)
+        delay = max(max(0, it.arrival - group.scheduled_arrival) for it, _ in parts)
+        req = self.approvals.add(
+            pnr,
+            reason=f"split group of {group.size} across {len(parts)} itineraries (passengers consented)",
+            options=[{**it.to_dict(), "size": n} for it, n in parts],
+            hold_id=hold_id,
+            context={"size": group.size, "delay_minutes": delay, "split": [n for _, n in parts]},
+        )
+        self.assignments[pnr] = Assignment(
+            pnr, "pending_approval", parts[0][0], delay, note=req.approval_id, parts=[{"size": n, "itinerary": it} for it, n in parts]
+        )
+        self._hold_by_pnr[pnr] = hold_id
+        self.send(MessageType.ESCALATION, req.to_dict(), recipient="human")
+        return True
 
     # ------------------------------------------------------------------ human-in-the-loop
 
@@ -368,7 +541,7 @@ class RecoveryExchangeCoordinator(Agent):
         if hold_id is None:
             return False, "not enough seats on the new plan"
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked" and p != req.pnr}
-        violations = self.verifier.check_itinerary(group, it, self.original_carrier, self._not_before, committed)
+        violations = self.verifier.check_itinerary(group, it, self._carrier_of(req.pnr), self._not_before, committed)
         self.send(
             MessageType.CONSTRAINT_CHECK,
             {"pnr": req.pnr, "ok": not violations, "violations": [v.__dict__ for v in violations], "by": controller},

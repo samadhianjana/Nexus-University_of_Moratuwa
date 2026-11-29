@@ -28,19 +28,24 @@ from dataclasses import dataclass, field
 from functools import partial
 
 from ..agents.ablation import apply_ablations
-from ..baselines import fifo, oracle, single_agent, stale_central
-from ..config import RUNS_DIR, ProtocolConfig
+from ..baselines import airlines_alone, fifo, oracle, single_agent, stale_central
+from ..baselines.common import free_seats, sellable_seats, with_passenger_confirmation
+from ..config import HIGH_MARKET_SALES_PER_MINUTE, MARKET_SALES_PER_MINUTE, RUNS_DIR, ProtocolConfig
 from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
 from ..simulation import RunOptions, Simulation
 from . import stats
+from .economics import airline_economics
 from .stress import PlanFn, StressEvents, run_central
 
 DEFAULT_SEEDS = list(range(30))
 
 
 def _oracle_plan(sc, planner, free, pnrs):
-    return oracle.plan(sc, planner, free, pnrs=pnrs)[0]
+    assignments, status = oracle.plan(sc, planner, free, pnrs=pnrs)
+    # OPTIMAL is a proven bound; FEASIBLE means the time limit stopped it, so it is no longer an upper bound
+    planner.solver_status = status if getattr(planner, "solver_status", "OPTIMAL") == "OPTIMAL" else planner.solver_status
+    return assignments
 
 
 BASELINES: dict[str, PlanFn] = {
@@ -49,19 +54,42 @@ BASELINES: dict[str, PlanFn] = {
     "oracle": _oracle_plan,
     "stale_central": stale_central.plan,  # 10 minutes stale, 30% of partner flights hidden
     "stale_central_retry": partial(stale_central.plan, retries=3),  # the same, replanning failed bookings
+    "airlines_alone": airlines_alone.plan,  # status quo: each airline recovers its own passengers, no exchange
 }
+# Realistic central methods plan from the public booking record and have each plan confirmed by the passenger
+# (baselines/common.py). "single_agent_informed" is the single agent reading every passenger's private
+# preferences, as the baselines did before: it shows what that leaked information was worth.
+PUBLIC_VIEW = True
+for _name in ("fifo", "single_agent", "stale_central", "stale_central_retry", "airlines_alone"):
+    if PUBLIC_VIEW:
+        BASELINES[_name] = with_passenger_confirmation(BASELINES[_name])
+BASELINES["single_agent_informed"] = single_agent.plan
 FULL_INFORMATION = {"oracle"}  # sees every free seat, reserves included; every other method only sellable seats
 STALENESS_MINUTES = (0, 5, 10, 20, 30)
 HIDDEN_SHARES = (0.0, 0.3, 0.6, 0.9)
 INFORMATION_SWEEP: dict[str, PlanFn] = {
-    **{f"stale_age_{m:02d}": partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0) for m in STALENESS_MINUTES},
-    **{f"stale_hidden_{round(h * 100):02d}": partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h) for h in HIDDEN_SHARES},
+    **{
+        f"stale_age_{m:02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0))
+        for m in STALENESS_MINUTES
+    },
+    **{  # the same staleness at the high-demand sales rate
+        f"stale_age_{m:02d}_high": with_passenger_confirmation(
+            partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0, sales_per_minute=HIGH_MARKET_SALES_PER_MINUTE)
+        )
+        for m in (5, 10)
+    },
+    **{
+        f"stale_hidden_{round(h * 100):02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h))
+        for h in HIDDEN_SHARES
+    },
 }
 CENTRAL_METHODS: dict[str, PlanFn] = {**BASELINES, **INFORMATION_SWEEP}
 ABLATIONS: dict[str, dict] = {
     "flightrescue_no_negotiation": {"negotiation": False},
     "flightrescue_no_passengers": {"passenger_agents": False},
     "flightrescue_no_negotiation_no_passengers": {"negotiation": False, "passenger_agents": False},
+    # Without passenger agents nothing but the verifier stops a plan that breaks a deadline or a connection rule.
+    "flightrescue_no_verifier_no_passengers": {"verifier": False, "passenger_agents": False},
 }
 
 
@@ -96,6 +124,16 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("seat_loss_15", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.15}}),
         ("seat_loss_30", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.30}}),
         ("msg_loss_20", {"protocol": {"message_loss_probability": 0.2}}),
+        ("msg_loss_50", {"protocol": {"message_loss_probability": 0.5}}),  # 20% is fully absorbed by retries
+        # hub-wide disruption: 3 carriers' morning flights cancelled at once, 3 x `passengers` travellers
+        ("hub_3", {"options": {"hub_cancellations": 3}}),
+        # the market keeps selling seats during the negotiation (the same rate the stale-data planner assumes);
+        # central plans are booked at once, so only the federated run changes. _high: the 1%/min sensitivity case
+        ("market_sales", {"protocol": {"background_sales_per_minute": MARKET_SALES_PER_MINUTE}}),
+        ("market_sales_high", {"protocol": {"background_sales_per_minute": HIGH_MARKET_SALES_PER_MINUTE}}),
+        # the planning system is down for 30 min when the disruption hits; the exchange fails over in 2 min
+        ("outage_30", {"options": {"outage_minutes": 30}}),
+        ("outage_30_high", {"options": {"outage_minutes": 30, "outage_sales_per_minute": HIGH_MARKET_SALES_PER_MINUTE}}),
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),
@@ -111,11 +149,23 @@ def information_scenarios(sizes=(90,), data_source: str = "synthetic") -> list[S
     return [Scenario(f"{p}info_n{n:03d}_high", n, True, data_source=data_source, extra_methods=tuple(INFORMATION_SWEEP)) for n in sizes]
 
 
-def scenario_matrix(quick: bool = False, data_source: str = "synthetic") -> list[Scenario]:
+def scale_scenarios(data_source: str = "synthetic") -> list[Scenario]:
+    """Large cases: 1000 passengers on one cancellation, and a hub-wide disruption with 300 per cancelled flight
+    (900 in all). They show how run time grows and where the global oracle stops before proving its answer."""
+    p = _prefix(data_source)
+    return [
+        Scenario(f"{p}n1000_normal", 1000, False, data_source=data_source),
+        Scenario(f"{p}n1000_high", 1000, True, data_source=data_source),
+        Scenario(f"{p}hub_3_x300_normal", 300, False, options={"hub_cancellations": 3}, data_source=data_source),
+    ]
+
+
+def scenario_matrix(quick: bool = False, data_source: str = "synthetic", scale: bool = False) -> list[Scenario]:
     """The full matrix, or a small one for a fast check. `data_source="bts"` runs it on real flights."""
     if quick:
         return size_scenarios((30, 90), (False, True), data_source) + stress_scenarios(30, data_source=data_source)[:2]
-    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source) + information_scenarios(data_source=data_source)
+    extra = scale_scenarios(data_source) if scale else []
+    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source) + information_scenarios(data_source=data_source) + extra
 
 
 def run_flightrescue(
@@ -137,10 +187,69 @@ def run_flightrescue(
     )
     if ablation:
         apply_ablations(sim, **ablation)
+    initial_free = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
     sim.run()
     if auto_approve:
         sim.resolve_approvals(approve=True)
-    return {**sim.metrics, "passengers_replanned": sim.coordinator.passengers_replanned}
+    return {
+        **sim.metrics,
+        "rule_violations": rule_violations(sim),
+        "seats_sold_to_market": sim.seats_sold_to_market,
+        "voucher_passengers": sim.coordinator.vouchers_paid()[0],
+        "vouchers_paid": sim.coordinator.vouchers_paid()[1],
+        **airline_economics(sim.scenario, sim.coordinator.assignments, initial_free, _fr_voucher_per_seat(sim)),
+        "passengers_replanned": sim.coordinator.passengers_replanned,
+        "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
+        "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
+    }
+
+
+def _fr_voucher_per_seat(sim) -> dict[str, float]:
+    out = {}
+    for pnr, a in sim.coordinator.assignments.items():
+        if a.status == "rebooked" and a.itinerary:
+            ask = sim.coordinator.voucher_asks.get(pnr, {}).get(tuple(a.itinerary.flight_ids))
+            if ask is not None:
+                out[pnr] = ask / sim.scenario.groups[pnr].size
+    return out
+
+
+def rule_violations(sim) -> int:
+    """Delivered plans that break a hard rule (deadline, connection time, interline, curfew, assisted travel),
+    re-checked after the run with a fresh verifier. Always 0 with the verifier on; the verifier ablation shows
+    what it prevents."""
+    from ..verifier import ConstraintVerifier
+
+    from ..data.generator import original_carrier, recovery_start
+
+    sc = sim.scenario
+    fresh = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection, curfews=sim.airport.curfews)
+    not_before = recovery_start(sc)
+    bad = 0
+    for pnr, a in sim.coordinator.assignments.items():
+        if a.status == "rebooked" and a.itinerary:
+            found = fresh.check_itinerary(sc.groups[pnr], a.itinerary, original_carrier(sc, pnr), not_before, set())
+            bad += any(v.rule not in ("cancelled_flight",) for v in found)
+    return bad
+
+
+def _network_free_seats(scenario) -> dict[str, int]:
+    """Free seats on every flight except the disrupted one, as generated: the inventory there is to share."""
+    from ..data.generator import disrupted_flights
+
+    gone = set(disrupted_flights(scenario))
+    return {fid: f.seats_free for fid, f in scenario.flights.items() if fid not in gone}
+
+
+def inventory_revealed_pct(seen: dict[str, int], scenario) -> float:
+    """Share of the network's free seats a method had to be shown: `seen` maps flight -> seats it saw.
+
+    The federated system sees only what airlines offered (the most offered per flight over the run); a central
+    planner sees every sellable seat on every flight it can see. Lower is more private."""
+    free = _network_free_seats(scenario)
+    total = sum(free.values())
+    shown = sum(min(seen.get(fid, 0), n) for fid, n in free.items())
+    return round(100 * shown / total, 2) if total else 0.0
 
 
 def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -> list[str]:
@@ -155,8 +264,9 @@ def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -
 def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     """A baseline (or information-sweep variant) on the scenario's seed, under the scenario's stress events."""
     scenario = apply_preferences(
-        generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source), sc.options.get("preferences", "mixed")
+        generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source, hub_cancellations=sc.options.get("hub_cancellations", 1)), sc.options.get("preferences", "mixed")
     )
+    initial_free = {fid: f.seats_free for fid, f in scenario.flights.items()}
     assignments, planner = run_central(
         scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION
     )
@@ -164,6 +274,16 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     if method.startswith("stale_"):
         metrics["replay_failures"] = stale_central.replay_failures(assignments)
     metrics["passengers_replanned"] = planner.passengers_replanned
+    hidden = getattr(planner, "hidden_flights", set())
+    view = free_seats(scenario) if method in FULL_INFORMATION else sellable_seats(scenario)
+    metrics["inventory_revealed_pct"] = inventory_revealed_pct({f: n for f, n in view.items() if f not in hidden}, scenario)
+    metrics["reserve_seats_released"] = 0
+    metrics["passengers_rejected_plan"] = planner.passengers_rejected
+    metrics["voucher_passengers"] = planner.voucher_passengers
+    metrics["vouchers_paid"] = round(planner.vouchers_paid, 2)
+    metrics.update(airline_economics(scenario, assignments, initial_free, planner.voucher_by_pnr))
+    if method == "oracle":
+        metrics["solver_status"] = getattr(planner, "solver_status", "OPTIMAL")
     return metrics
 
 
