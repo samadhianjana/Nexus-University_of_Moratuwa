@@ -63,9 +63,12 @@ def permutation_test(a: Iterable[float], b: Iterable[float], n_perm: int = 10_00
 
 def holm_correction(pvalues: list[float]) -> list[float]:
     """Holm-Bonferroni adjusted p-values (control the chance of any false positive over many comparisons)."""
-    m = len(pvalues)
-    order = sorted(range(m), key=lambda i: pvalues[i])
-    adjusted = [0.0] * m
+    # A NaN p-value (a comparison with no pairs) is not a test: it stays NaN and does not count towards m.
+    # Sorting NaN with the real values used to scramble the order and force every later value to 1.0.
+    valid = [i for i, p in enumerate(pvalues) if p == p]
+    m = len(valid)
+    order = sorted(valid, key=lambda i: pvalues[i])
+    adjusted = [float("nan")] * len(pvalues)
     running = 0.0
     for rank, i in enumerate(order):
         running = max(running, min(1.0, (m - rank) * pvalues[i]))
@@ -111,7 +114,9 @@ def compare_methods(
 
 def compare_all(rows: list[dict], metric: str, reference: str, scenario: str | None = None, seed: int = 0) -> list[dict]:
     """The reference method against every other method, with Holm-adjusted p-values."""
-    others = sorted({r["method"] for r in rows} - {reference})
+    # Only the methods that ran in this scenario: the others have no pairs and would inflate the correction.
+    present = {r["method"] for r in rows if scenario is None or r.get("scenario") == scenario}
+    others = sorted(present - {reference})
     results = [compare_methods(rows, metric, reference, m, scenario, seed) for m in others]
     adjusted = holm_correction([r["p_value"] for r in results])
     for r, p in zip(results, adjusted):

@@ -85,3 +85,24 @@ def test_compare_all_adds_holm_adjusted_values():
     out = stats.compare_all(_rows(), "x", "A")
     assert [r["b"] for r in out] == ["B", "C"]
     assert all(r["p_value_holm"] >= r["p_value"] for r in out)
+
+
+def test_holm_ignores_comparisons_without_pairs():
+    nan = float("nan")
+    adjusted = stats.holm_correction([nan, 0.01, 0.02])
+    assert adjusted[0] != adjusted[0]  # stays NaN
+    assert adjusted[1:] == [0.02, 0.02]
+
+
+def test_compare_all_uses_only_methods_present_in_the_scenario():
+    rows = []
+    for s in range(8):
+        rows += [
+            {"method": "flightrescue", "seed": s, "scenario": "a", "recovered_pct": 90 + s},
+            {"method": "fifo", "seed": s, "scenario": "a", "recovered_pct": 80},
+            {"method": "flightrescue", "seed": s, "scenario": "b", "recovered_pct": 90 + s},
+            {"method": "oracle", "seed": s, "scenario": "b", "recovered_pct": 99},
+        ]
+    res = stats.compare_all(rows, "recovered_pct", "flightrescue", "a")
+    assert [r["b"] for r in res] == ["fifo"]
+    assert res[0]["p_value_holm"] == res[0]["p_value"]
