@@ -18,10 +18,36 @@ def test_every_method_runs_on_every_seed_of_every_scenario():
     assert all(KEYS <= set(r) and r["passengers"] == 30 and r["hard_constraint_violations"] == 0 for r in rows)
 
 
-def test_stress_scenarios_run_only_the_federated_system_and_its_ablations():
+def test_a_scenario_without_baselines_runs_only_the_federated_system_and_its_ablations():
     rows = runner.run_matrix([0], STRESS, ablations=True)
     assert {r["method"] for r in rows} == {"flightrescue", *runner.ABLATIONS}
     assert all(r["hard_constraint_violations"] == 0 for r in rows)
+
+
+def test_stress_scenarios_run_every_method_under_the_same_events():
+    scenarios = [runner.Scenario("c2", 30, True, options={"cancellations": 2}), runner.Scenario("fail", 30, True, options={"failed_airline": "UA"})]
+    rows = runner.run_matrix([0], scenarios)
+    for sc in ("c2", "fail"):
+        assert {r["method"] for r in rows if r["scenario"] == sc} == {"flightrescue", *runner.BASELINES}
+    assert all(r["hard_constraint_violations"] == 0 for r in rows)
+
+
+def test_the_information_sweep_runs_the_stale_planner_at_every_level():
+    sc = runner.information_scenarios()[0]
+    assert set(runner.methods_for(sc)) == {"flightrescue", *runner.BASELINES, *runner.INFORMATION_SWEEP}
+    fresh = runner.run_central_method("stale_age_00", 0, sc)
+    oracle = runner.run_central_method("oracle", 0, sc)
+    assert fresh["replay_failures"] == 0
+    assert {k: v for k, v in fresh.items() if k != "replay_failures"} == oracle  # fresh, complete data is the oracle
+    stale = runner.run_central_method("stale_age_30", 0, sc)
+    assert stale["replay_failures"] > 0 and stale["recovered_pct"] < oracle["recovered_pct"]
+
+
+def test_preference_profiles_reach_both_the_simulation_and_the_baselines():
+    strict = runner.Scenario("s", 30, True, options={"preferences": "strict"})
+    flexible = runner.Scenario("f", 30, True, options={"preferences": "flexible"})
+    for method in ("flightrescue", "fifo"):
+        assert runner.run_method(method, 0, strict)["recovered_pct"] <= runner.run_method(method, 0, flexible)["recovered_pct"]
 
 
 def without_runtime(rows):
@@ -42,10 +68,13 @@ def test_every_row_records_its_run_time():
 def test_matrix_covers_the_planned_sizes_and_stress_cases():
     names = {s.name for s in runner.scenario_matrix()}
     assert {"n030_normal", "n090_high", "n250_normal", "n500_high"} <= names
-    assert {"cancel_2", "cancel_4", "seat_loss", "msg_loss_20", "msg_delay_3s", "airline_fails"} <= names
+    assert {
+        "cancel_2", "cancel_4", "seat_loss_05", "seat_loss_15", "seat_loss_30", "msg_loss_20", "msg_delay_3s",
+        "airline_fails", "prefs_strict", "prefs_flexible", "info_n090_high",
+    } <= names  # fmt: skip
     quick = runner.scenario_matrix(quick=True)
     assert 0 < len(quick) < len(runner.scenario_matrix())
-    assert all(not s.baselines for s in runner.stress_scenarios())
+    assert all(s.baselines and s.high_load for s in runner.stress_scenarios())
 
 
 def test_stress_options_reach_the_simulation():

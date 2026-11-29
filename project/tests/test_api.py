@@ -61,6 +61,15 @@ def test_run_accepts_the_new_scenario_options():
     assert client.post("/api/runs", json={"message_loss_probability": 2}).status_code == 422
 
 
+def test_run_accepts_preferences_and_seat_loss_share():
+    run_id = client.post(
+        "/api/runs", json={"seed": 2, "passengers": 30, "preferences": "strict", "seat_loss_events": 1, "seat_loss_fraction": 0.15}
+    ).json()["run_id"]
+    assert _wait(run_id)["status"] == "finished"
+    assert client.post("/api/runs", json={"preferences": "relaxed"}).status_code == 422
+    assert client.post("/api/runs", json={"seat_loss_fraction": 1.5}).status_code == 422
+
+
 def test_modify_endpoint_rejects_bad_plans():
     run_id = client.post("/api/runs", json={"seed": 2, "passengers": 30}).json()["run_id"]
     _wait(run_id)

@@ -7,16 +7,18 @@ connection times, deadlines, assisted travel, refunds) but never compares option
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from ..data.generator import Scenario
 from ..models import Assignment
 from .common import Planner, free_seats
 
 
-def solve(sc: Scenario) -> dict:
-    planner = Planner(sc)
-    free = free_seats(sc)
+def plan(sc: Scenario, planner: Planner, free: dict[str, int], pnrs: Iterable[str] | None = None) -> dict[str, Assignment]:
+    """Assignments for `pnrs` (default: every group) on the seats in `free`, which is not changed."""
+    free = dict(free)
     assignments: dict[str, Assignment] = {}
-    for pnr in sorted(sc.groups):  # first come, first served
+    for pnr in sorted(sc.groups if pnrs is None else pnrs):  # first come, first served
         grp = sc.groups[pnr]
         if grp.prefers_refund:
             assignments[pnr] = Assignment(pnr, "refund")
@@ -29,4 +31,9 @@ def solve(sc: Scenario) -> dict:
                 break
         else:
             assignments[pnr] = Assignment(pnr, "stranded")
-    return planner.metrics(assignments)
+    return assignments
+
+
+def solve(sc: Scenario) -> dict:
+    planner = Planner(sc)
+    return planner.metrics(plan(sc, planner, free_seats(sc)))

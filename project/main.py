@@ -50,6 +50,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             failed_airline=args.failed_airline,
             failed_airline_round=args.failed_airline_round,
             seat_loss_events=args.seat_loss_events,
+            seat_loss_fraction=args.seat_loss_fraction,
+            preferences=args.preferences,
             failed_passenger_fraction=args.failed_passengers,
             protocol=ProtocolConfig(
                 message_loss_probability=args.message_loss,
@@ -140,6 +142,8 @@ def main() -> None:
     r.add_argument("--failed-airline", default=None)
     r.add_argument("--failed-airline-round", type=int, default=1, help="round in which that airline goes silent")
     r.add_argument("--seat-loss-events", type=int, default=0, help="busy flights that lose seats after round 1")
+    r.add_argument("--seat-loss-fraction", type=float, default=0.5, help="share of the rebooked seats each such flight loses")
+    r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible"], help="passenger flexibility")
     r.add_argument("--failed-passengers", type=float, default=0.0, help="share of passenger agents that never answer")
     r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])
     r.add_argument("--economy-seat-cap", type=int, default=None, help="max seats on one economy interline partner")
@@ -152,7 +156,7 @@ def main() -> None:
     b.add_argument("--seeds", type=int, default=30)
     b.add_argument("--passengers", type=int, default=90)
     b.add_argument("--data-source", choices=["synthetic", "bts"], default="synthetic", help="bts: run the matrix on real flights")
-    b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress scenarios)")
+    b.add_argument("--matrix", action="store_true", help="the full scenario matrix (sizes, loads, stress, information sweep)")
     b.add_argument("--quick", action="store_true", help="a small matrix for a fast check")
     b.add_argument("--no-auto-approve", action="store_true", help="leave escalated plans pending (they count as unrecovered)")
     b.add_argument("--ablations", action="store_true", help="also run the ablation variants")

@@ -120,11 +120,35 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 | `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound. Started from a greedy plan, so a short time limit never returns nothing |
 | `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, about 1% of capacity per minute) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
 | `flightrescue_no_negotiation`, `_no_passengers`, `_no_negotiation_no_passengers` | Ablations: airlines post every free seat at the base price; passenger agents express no preferences and nobody opts for a refund |
+| `stale_age_NN`, `stale_hidden_NN` | Information sweep: the stale-data planner with NN minutes of staleness and nothing hidden (0, 5, 10, 20, 30), or fresh data with NN% of partner flights hidden (0, 30, 60, 90) |
 
-**Scenarios.** Size scenarios (30, 90, 250 and 500 passengers, normal and high load) run every method.
-Stress scenarios (2 or 4 cancellations, seat loss, 20% lost messages, 3 s message delay, a failed airline) only
-exist inside the federated simulation, so they run the federated system and its ablations. The same matrix can
-run on real flights with `--data-source bts`.
+**Scenarios** (proposal 5.3). Every scenario runs every method on the same seeds.
+
+- Size: 30, 90, 250 and 500 passengers, normal and high load.
+- Stress, at 90 passengers and high load (with spare seats everywhere every method recovers everyone and the
+  stress shows nothing): 2 and 4 cancellations; seat loss of 5%, 15% and 30%; 20% lost messages; 3 s message
+  delay; a failed airline; strict and flexible passengers.
+- Information: the information sweep at 90 passengers and high load, next to FlightRescue and the oracle.
+
+The same matrix can run on real flights with `--data-source bts`.
+
+**Stress events for the central methods** (`evaluation/stress.py`). The baselines face the same events as the
+federated system, following the simulation's own rules:
+
+- Failed airline: nobody can book its seats, so a central planner cannot plan onto them. It is down from the
+  start (a central plan has no later round to fail in).
+- Seat loss: after the first plan, the two busiest flights in that plan lose all their spare seats plus the given
+  share of the seats the plan put on them. The most recently planned groups are bumped (last in, first out, as in
+  `holds.py`) and replanned.
+- Extra cancellations: the flight carrying the most rebooked groups is cancelled and its groups are replanned on
+  what is left, until the given number of flights is cancelled.
+- Lost and delayed messages only exist in a message protocol, so they leave the central methods unchanged. The
+  comparison then shows what the protocol costs.
+- Strict passengers must arrive within 6 hours and never overnight; flexible passengers have no deadline and
+  accept an overnight arrival (`apply_preferences` in `data/generator.py`). Flights and party sizes stay the same.
+
+After a later disruption the oracle is no longer an upper bound: it replans with full knowledge of the present,
+not of the events still to come.
 
 **Controller in batch runs.** Plans above the cost threshold wait for a human. A batch run has no human, so the
 benchmark uses a simulated controller that approves them (`--no-auto-approve` turns this off; those passengers

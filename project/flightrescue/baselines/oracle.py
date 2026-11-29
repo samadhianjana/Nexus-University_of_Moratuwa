@@ -15,6 +15,8 @@ choice, so they are not in the model.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from ortools.sat.python import cp_model
 
 from ..config import ObjectiveWeights
@@ -39,9 +41,11 @@ def plan(
     time_limit_s: float = 10.0,
     weights: ObjectiveWeights | None = None,
     visible=lambda flight: True,
+    pnrs: Iterable[str] | None = None,
 ) -> tuple[dict[str, Assignment], str]:
     """Return (assignments, solver status). `free` and `visible` let a caller give the model a
-    different (stale or partial) view of the inventory; by default it sees the truth."""
+    different (stale or partial) view of the inventory; by default it sees the truth. `pnrs` limits the
+    plan to some groups (for replanning after a disruption); by default every group is planned."""
     w = weights or ObjectiveWeights()
     planner = planner or Planner(sc)
     free = free if free is not None else free_seats(sc)
@@ -54,7 +58,7 @@ def plan(
     stranded: dict[str, cp_model.IntVar] = {}
     terms = []
     load: dict[str, list[tuple[int, cp_model.IntVar]]] = {}
-    for pnr in sorted(sc.groups):
+    for pnr in sorted(sc.groups if pnrs is None else pnrs):
         g = sc.groups[pnr]
         if g.prefers_refund:
             assignments[pnr] = Assignment(pnr, "refund")

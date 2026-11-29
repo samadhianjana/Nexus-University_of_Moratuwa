@@ -45,6 +45,8 @@ class RunRequest(BaseModel):
     failed_airline_round: int = Field(1, ge=1)
     failed_passenger_fraction: float = Field(0.0, ge=0.0, le=1.0)
     seat_loss_events: int = Field(0, ge=0, le=8)
+    seat_loss_fraction: float = Field(0.5, ge=0.0, le=1.0)
+    preferences: Literal["mixed", "strict", "flexible"] = "mixed"
     priority: Literal["default", "largest_first", "deadline_first", "fifo"] = "default"
     economy_seat_cap: int | None = Field(None, ge=0)
     economy_price_cap: float | None = Field(None, ge=0)
@@ -107,6 +109,8 @@ def start_run(req: RunRequest) -> dict:
                 failed_airline=req.failed_airline,
                 failed_airline_round=req.failed_airline_round,
                 seat_loss_events=req.seat_loss_events,
+                seat_loss_fraction=req.seat_loss_fraction,
+                preferences=req.preferences,
                 failed_passenger_fraction=req.failed_passenger_fraction,
                 weights=weights,
                 protocol=ProtocolConfig(
