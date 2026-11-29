@@ -70,6 +70,11 @@ class ProtocolConfig:
     # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True
+    # The market does not stop during recovery: between negotiation rounds other customers buy free seats on every
+    # flight, at this share of capacity per minute (the stale-data planner's SALES_PER_MINUTE is 0.01). Seats held
+    # or booked by the exchange are safe; only unheld free seats are sold. 0 = a frozen market (the default).
+    background_sales_per_minute: float = 0.0
+    round_minutes: float = 2.0  # logical length of one negotiation round (call, offers, bids, holds)
 
 
 @dataclass

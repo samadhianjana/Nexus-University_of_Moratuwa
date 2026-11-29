@@ -117,6 +117,9 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("msg_loss_50", {"protocol": {"message_loss_probability": 0.5}}),  # 20% is fully absorbed by retries
         # hub-wide disruption: 3 carriers' morning flights cancelled at once, 3 x `passengers` travellers
         ("hub_3", {"options": {"hub_cancellations": 3}}),
+        # the market keeps selling seats during the negotiation (1% of capacity per minute, the same rate the
+        # stale-data planner assumes); central plans are booked at once, so only the federated run changes
+        ("market_sales", {"protocol": {"background_sales_per_minute": 0.01}}),
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),
@@ -164,6 +167,7 @@ def run_flightrescue(
     return {
         **sim.metrics,
         "rule_violations": rule_violations(sim),
+        "seats_sold_to_market": sim.seats_sold_to_market,
         "passengers_replanned": sim.coordinator.passengers_replanned,
         "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
         "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),

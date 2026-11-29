@@ -100,6 +100,7 @@ class Simulation:
         self.coordinator.on_round_start = self._round_start
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
+        self.seats_sold_to_market = 0  # free seats other customers bought during the negotiation
 
     # ------------------------------------------------------------------
 
@@ -123,8 +124,28 @@ class Simulation:
         if o.failed_airline in self.airlines and o.failed_airline_round > 1 and round_no == o.failed_airline_round:
             self.airlines[o.failed_airline].failed = True  # goes silent in the middle of the negotiation
 
+    def _market_sales(self, round_no: int) -> None:
+        """Other customers buy free seats while the round ran (ProtocolConfig.background_sales_per_minute).
+        Each flight sells a random number of its unheld free seats, on average rate x capacity x round length.
+        Holds and bookings are never taken: that is what holding seats during a negotiation buys."""
+        rate = self.opts.protocol.background_sales_per_minute
+        if rate <= 0:
+            return
+        rng = random.Random(self.opts.seed * 7907 + 31 * round_no + len(self.bus))
+        minutes = self.opts.protocol.round_minutes
+        for fid in sorted(self.scenario.flights):
+            f = self.scenario.flights[fid]
+            if f.cancelled:
+                continue
+            want = rng.randint(0, 2 * round(rate * f.capacity * minutes))
+            sold = min(want, self.holds.free_seats(fid))
+            if sold > 0:
+                self.holds.lose_seats(fid, sold)  # never bumps: only free seats are sold
+                self.seats_sold_to_market += sold
+
     def _round_end(self, round_no: int) -> list[str]:
-        """Inject seat loss once, after the first round, when plans already hold seats."""
+        """Other customers' sales after every round; seat loss once, after the first round."""
+        self._market_sales(round_no)
         if round_no != 1 or self._seat_loss_done or self.opts.seat_loss_events <= 0:
             return []
         self._seat_loss_done = True

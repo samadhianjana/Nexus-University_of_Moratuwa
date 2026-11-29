@@ -452,3 +452,18 @@ def test_reserves_are_not_released_on_a_normal_call():
     assert agent.respond_to_call({"AA1": 4}) == []
     scarce = agent.respond_to_call({"AA1": 4}, scarce=True)
     assert scarce and scarce[0].seats <= 4 and scarce[0].transfer_price >= 200.0 * 1.6 - 1e-6
+
+
+def test_market_sales_take_only_free_seats_and_never_break_bookings():
+    from flightrescue.config import ProtocolConfig
+
+    sim = Simulation(
+        RunOptions(seed=1, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(background_sales_per_minute=0.01))
+    )
+    sim.run()
+    sim.resolve_approvals(True)
+    assert sim.seats_sold_to_market > 0
+    assert sim.metrics["hard_constraint_violations"] == 0
+    quiet = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
+    quiet.run()
+    assert quiet.seats_sold_to_market == 0
