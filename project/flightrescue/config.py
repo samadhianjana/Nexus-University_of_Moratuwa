@@ -64,6 +64,12 @@ class ProtocolConfig:
     # Limits for "economy" interline partners. None means no limit.
     economy_seat_cap: int | None = None  # most seats the original carrier may place on one partner
     economy_price_cap: float | None = None  # highest transfer price per seat a partner may charge
+    # How the exchange matches groups to offered seats each round. "optimal": one CP-SAT assignment over every
+    # group's bids and the seats offered (best J(R) for the round); "greedy": priority order, first fit.
+    matching: str = "optimal"
+    # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
+    # that demand exceeds what was offered (from round 2). False: reserves are never released.
+    reserve_release: bool = True
 
 
 @dataclass

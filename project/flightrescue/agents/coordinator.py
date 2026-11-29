@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Callable
 
+from ortools.sat.python import cp_model
+
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
 from ..graph import build_flight_graph, candidate_itineraries
@@ -140,9 +142,11 @@ class RecoveryExchangeCoordinator(Agent):
             if agent.active and agent.group.prefers_refund:  # passenger agents off: no preferences, no refunds
                 self.assignments[pnr] = Assignment(pnr, "refund", note="passenger chose refund")
 
+        open_pnrs = [p for p in pnrs if p not in self.assignments]
+        preferred = self._optimal_choices(open_pnrs, bids) if self.protocol.matching == "optimal" else {}
         progressed = False
-        for pnr in self._priority_order([p for p in pnrs if p not in self.assignments]):
-            if self._match(pnr, bids.get(pnr, []), not_before):
+        for pnr in self._priority_order(open_pnrs):
+            if self._match(pnr, bids.get(pnr, []), not_before, preferred.get(pnr)):
                 progressed = True
         return progressed or any(p in self.assignments for p in pnrs)
 
@@ -242,10 +246,55 @@ class RecoveryExchangeCoordinator(Agent):
         for fid in it.flight_ids:
             self._offer_left[fid] -= seats
 
-    def _match(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
+    MATCH_OPTIONS = 12  # bids per group considered by the round's assignment model
+    MATCH_TIME_LIMIT = 2.0
+
+    def _optimal_choices(self, pnrs: list[str], bids: dict[str, list[Itinerary]]) -> dict[str, Itinerary]:
+        """One CP-SAT assignment for the round: each group gets at most one of its own bids, no flight gets more
+        seats than its airline offered this round, and the sum of J(R) terms (stranded passengers first) is
+        minimised. Only offers and bids are used, so no party's private state is needed. Returns the chosen
+        itinerary per group; groups left out are still tried by `_match` in priority order on what is left."""
+        m = cp_model.CpModel()
+        use: dict[str, list[tuple[int, Itinerary]]] = defaultdict(list)
+        chosen: dict[str, list[tuple[Itinerary, cp_model.IntVar]]] = {}
+        terms = []
+        for pnr in pnrs:
+            group = self.passengers[pnr].group
+            opts = bids.get(pnr, [])[: self.MATCH_OPTIONS]
+            if not opts:
+                continue
+            xs = []
+            for k, it in enumerate(opts):
+                if any(self._offer_left.get(f, 0) < group.size for f in it.flight_ids):
+                    continue
+                x = m.NewBoolVar(f"x_{pnr}_{k}")
+                xs.append((it, x))
+                # served groups avoid the stranded penalty, so the model gains w.stranded * size by serving one
+                terms.append(round((itinerary_cost(group, it, self.weights) - self.weights.stranded * group.size) * 100) * x)
+                for f in it.flight_ids:
+                    use[f].append((group.size, x))
+            if xs:
+                m.AddAtMostOne(x for _, x in xs)
+                chosen[pnr] = xs
+        if not chosen:
+            return {}
+        for f, users in use.items():
+            m.Add(sum(size * x for size, x in users) <= self._offer_left.get(f, 0))
+        m.Minimize(sum(terms))
+        solver = cp_model.CpSolver()
+        solver.parameters.num_search_workers = 1  # repeatable
+        solver.parameters.max_time_in_seconds = self.MATCH_TIME_LIMIT
+        status = solver.Solve(m)
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            return {}
+        return {pnr: it for pnr, xs in chosen.items() for it, x in xs if solver.Value(x)}
+
+    def _match(self, pnr: str, ranked: list[Itinerary], not_before: int, preferred: Itinerary | None = None) -> bool:
         group = self.passengers[pnr].group
-        # Coordinator ranks the passenger's acceptable options by J(R)
+        # Coordinator ranks the passenger's acceptable options by J(R); the round's assignment goes first
         options = sorted(ranked[: self.OPTIONS_PER_ROUND], key=lambda it: itinerary_cost(group, it, self.weights))
+        if preferred is not None:
+            options = [preferred] + [it for it in options if it.flight_ids != preferred.flight_ids]
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
         for it in options:
             if any(self._offer_left.get(fid, 0) < group.size for fid in it.flight_ids):
