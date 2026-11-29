@@ -61,6 +61,29 @@ def test_run_accepts_the_new_scenario_options():
     assert client.post("/api/runs", json={"message_loss_probability": 2}).status_code == 422
 
 
+def test_a_controller_decision_after_the_run_updates_the_stored_metrics():
+    run_id = client.post("/api/runs", json={"seed": 0, "passengers": 90, "high_load": True}).json()["run_id"]
+    before = _wait(run_id)["metrics"]
+    pending = [a for a in client.get(f"/api/runs/{run_id}/approvals").json() if a["status"] == "pending"]
+    assert pending and before["passengers_pending_approval"] > 0  # the scenario really escalates
+    for a in pending:
+        assert client.post(f"/api/runs/{run_id}/approvals/{a['approval_id']}", json={"approve": True}).status_code == 200
+    after = client.get(f"/api/runs/{run_id}").json()["metrics"]
+    assert after["passengers_pending_approval"] == 0
+    assert after["recovered_pct"] > before["recovered_pct"]
+    stored = client.get("/api/runs").json()
+    assert next(r for r in stored if r["run_id"] == run_id)["metrics"] == after  # history shows the same numbers
+
+
+def test_run_accepts_preferences_and_seat_loss_share():
+    run_id = client.post(
+        "/api/runs", json={"seed": 2, "passengers": 30, "preferences": "strict", "seat_loss_events": 1, "seat_loss_fraction": 0.15}
+    ).json()["run_id"]
+    assert _wait(run_id)["status"] == "finished"
+    assert client.post("/api/runs", json={"preferences": "relaxed"}).status_code == 422
+    assert client.post("/api/runs", json={"seat_loss_fraction": 1.5}).status_code == 422
+
+
 def test_modify_endpoint_rejects_bad_plans():
     run_id = client.post("/api/runs", json={"seed": 2, "passengers": 30}).json()["run_id"]
     _wait(run_id)

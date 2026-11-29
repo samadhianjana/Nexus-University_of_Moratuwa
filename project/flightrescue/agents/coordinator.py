@@ -58,6 +58,10 @@ class RecoveryExchangeCoordinator(Agent):
         self.assignments: dict[str, Assignment] = {}
         self._hold_by_pnr: dict[str, str] = {}
         self._quotes: dict[str, Offer] = {}  # latest offer seen per flight (prices for controller changes)
+        # Seats still available under this round's offers. An airline decides how many seats to reveal,
+        # so the exchange never places more than that on a flight in one round.
+        self._offer_left: dict[str, int] = {}
+        self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
         # Hooks the simulator uses to inject events during negotiation.
@@ -111,6 +115,7 @@ class RecoveryExchangeCoordinator(Agent):
             for o in self._request_offers(airline, owned, round_no):
                 offers[o.flight_id] = o
         self._quotes.update(offers)
+        self._offer_left = {fid: o.seats for fid, o in offers.items()}
 
         # Passenger agents bid on itineraries whose every leg is offered
         bids: dict[str, list[Itinerary]] = {}
@@ -233,12 +238,20 @@ class RecoveryExchangeCoordinator(Agent):
                     return f"economy seat cap: {carrier} {used}+{group.size} > {cap_seats}"
         return ""
 
+    def _use_offer(self, it: Itinerary, seats: int) -> None:
+        for fid in it.flight_ids:
+            self._offer_left[fid] -= seats
+
     def _match(self, pnr: str, ranked: list[Itinerary], not_before: int) -> bool:
         group = self.passengers[pnr].group
         # Coordinator ranks the passenger's acceptable options by J(R)
         options = sorted(ranked[: self.OPTIONS_PER_ROUND], key=lambda it: itinerary_cost(group, it, self.weights))
         committed = {p for p, a in self.assignments.items() if a.status == "rebooked"}
         for it in options:
+            if any(self._offer_left.get(fid, 0) < group.size for fid in it.flight_ids):
+                # Earlier groups this round used up what the airline chose to reveal on a leg.
+                self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": "offered seats used up this round"})
+                continue
             blocked = self._economy_block(group, it)
             if blocked:
                 self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": blocked})
@@ -264,6 +277,7 @@ class RecoveryExchangeCoordinator(Agent):
 
             delay = max(0, it.arrival - group.scheduled_arrival)
             if needs_approval:
+                self._use_offer(it, group.size)
                 req = self.approvals.add(
                     pnr,
                     reason=f"cost {it.price * group.size:.0f} exceeds threshold",
@@ -277,6 +291,7 @@ class RecoveryExchangeCoordinator(Agent):
                 return True
 
             if self.holds.commit(hold_id):
+                self._use_offer(it, group.size)
                 self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay)
                 self._hold_by_pnr[pnr] = hold_id
                 self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
@@ -318,7 +333,8 @@ class RecoveryExchangeCoordinator(Agent):
                 req.note = "superseded: plan lost during replanning"
                 self.send(MessageType.HUMAN_DECISION, req.to_dict())
         for pnr in pnrs:
-            self.assignments.pop(pnr, None)
+            if self.assignments.pop(pnr, None) is not None:
+                self.passengers_replanned += self.passengers[pnr].group.size
             hold_id = self._hold_by_pnr.pop(pnr, None)
             if hold_id:
                 self.holds.release(hold_id)  # no-op if the seats were already released

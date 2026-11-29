@@ -1,4 +1,4 @@
-"""Single-agent baseline: one planner that sees all inventory and plans alone, with no negotiation.
+"""Single-agent baseline: one planner that sees all sellable inventory and plans alone, with no negotiation.
 
 It calls the same tools the federated system uses (the flight graph, the constraint rules, the
 objective J(R)) but decides everything itself: it takes the groups in priority order and gives each the
@@ -12,11 +12,13 @@ docs/PROJECT_DETAILS.md, with its key read from the environment.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from ..config import ObjectiveWeights
 from ..data.generator import Scenario
 from ..models import Assignment, Itinerary, PassengerGroup
 from ..objective import itinerary_cost
-from .common import Planner, free_seats
+from .common import Planner, sellable_seats
 
 
 def priority_key(g: PassengerGroup):
@@ -30,12 +32,18 @@ def choose(group: PassengerGroup, options: list[Itinerary], free: dict[str, int]
     return min(fits, key=lambda it: (itinerary_cost(group, it, weights), it.arrival, it.flight_ids), default=None)
 
 
-def solve(sc: Scenario, weights: ObjectiveWeights | None = None) -> dict:
+def plan(
+    sc: Scenario,
+    planner: Planner,
+    free: dict[str, int],
+    pnrs: Iterable[str] | None = None,
+    weights: ObjectiveWeights | None = None,
+) -> dict[str, Assignment]:
+    """Assignments for `pnrs` (default: every group) on the seats in `free`, which is not changed."""
     w = weights or ObjectiveWeights()
-    planner = Planner(sc)
-    free = free_seats(sc)
+    free = dict(free)
     assignments: dict[str, Assignment] = {}
-    for g in sorted(sc.groups.values(), key=priority_key):
+    for g in sorted((sc.groups[p] for p in (sc.groups if pnrs is None else pnrs)), key=priority_key):
         if g.prefers_refund:
             assignments[g.pnr] = Assignment(g.pnr, "refund")
             continue
@@ -46,4 +54,9 @@ def solve(sc: Scenario, weights: ObjectiveWeights | None = None) -> dict:
         for f in it.flight_ids:
             free[f] -= g.size
         assignments[g.pnr] = planner.rebooked(g, it)
-    return planner.metrics(assignments)
+    return assignments
+
+
+def solve(sc: Scenario, weights: ObjectiveWeights | None = None) -> dict:
+    planner = Planner(sc)
+    return planner.metrics(plan(sc, planner, sellable_seats(sc), weights=weights))

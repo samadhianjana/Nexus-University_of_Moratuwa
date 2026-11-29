@@ -1,7 +1,8 @@
 import math
+from dataclasses import replace
 
-from flightrescue.evaluation.metrics import compute_metrics, gini
-from flightrescue.models import Assignment, Itinerary, PassengerGroup
+from flightrescue.evaluation.metrics import accessibility_breaches, compute_metrics, gini
+from flightrescue.models import Assignment, Flight, Itinerary, PassengerGroup
 
 
 def group(pnr, size):
@@ -11,6 +12,10 @@ def group(pnr, size):
 def rebooked(pnr, delay, price=100.0, legs=1):
     it = Itinerary(pnr, [f"F{i}" for i in range(legs)], 600 + delay, ["AA"] * legs, price)
     return Assignment(pnr, "rebooked", it, delay)
+
+
+def rebooked_on(pnr, flight_ids):
+    return Assignment(pnr, "rebooked", Itinerary(pnr, flight_ids, 1000, ["AA"] * len(flight_ids), 0.0), 60)
 
 
 def test_gini_known_values():
@@ -53,11 +58,60 @@ def test_violations_are_counted_and_an_empty_run_does_not_divide_by_zero():
     assert empty["passengers_total"] == 0 and empty["recovered_pct"] == 0.0 and empty["mean_delay_minutes"] == 0.0
 
 
+def flight(fid, dep, arr):
+    return Flight(fid, "AA", "X", "Y", dep, arr, capacity=100, booked=0)
+
+
+def test_assisted_passengers_on_unsuitable_itineraries_are_counted():
+    flights = {"F0": flight("F0", 600, 700), "F1": flight("F1", 760, 860), "F2": flight("F2", 900, 1000), "F3": flight("F3", 800, 900)}
+    groups = {
+        "OK": replace(group("OK", 2), accessibility=True),  # one connection with 100 min: fine
+        "TWO": replace(group("TWO", 3), accessibility=True),  # two connections: too many
+        "TIGHT": replace(group("TIGHT", 1), accessibility=True),  # 60 min to connect: under 90
+        "NOT": group("NOT", 4),  # not assisted, so the same tight itinerary is fine
+    }
+    a = {
+        "OK": rebooked_on("OK", ["F0", "F3"]),
+        "TWO": rebooked_on("TWO", ["F0", "F1", "F2"]),
+        "TIGHT": rebooked_on("TIGHT", ["F0", "F1"]),
+        "NOT": rebooked_on("NOT", ["F0", "F1"]),
+    }
+    assert compute_metrics(groups, a, [], 0, flights=flights)["accessibility_violations"] == 4  # TWO (3) + TIGHT (1)
+    # without the timetable only the number of connections can be checked
+    assert compute_metrics(groups, a, [], 0)["accessibility_violations"] == 3
+    assert accessibility_breaches(groups["TWO"], ["F0", "F1", "F2"], flights) == ["2 connections", "40 min connection"]
+    assert accessibility_breaches(groups["NOT"], ["F0", "F1", "F2"], flights) == []
+
+
+def test_stranded_or_refunded_assisted_passengers_are_not_accessibility_violations():
+    g = {"A": replace(group("A", 2), accessibility=True), "B": replace(group("B", 1), accessibility=True)}
+    m = compute_metrics(g, {"A": Assignment("A", "stranded"), "B": Assignment("B", "refund")}, [], 0)
+    assert m["accessibility_violations"] == 0
+
+
+def test_long_delays_count_passengers_at_three_hours_or_more():
+    groups = {"A": group("A", 2), "B": group("B", 3), "C": group("C", 1)}
+    a = {"A": rebooked("A", 179), "B": rebooked("B", 180), "C": rebooked("C", 600)}
+    assert compute_metrics(groups, a, [], 0)["passengers_delayed_3h_plus"] == 4  # B and C, per passenger
+
+
+def test_class_gaps_compare_priority_classes():
+    groups = {"E": replace(group("E", 1), priority_class="elite"), "S1": group("S1", 1), "S2": group("S2", 1)}
+    a = {"E": rebooked("E", 30), "S1": rebooked("S1", 90), "S2": Assignment("S2", "stranded")}
+    m = compute_metrics(groups, a, [], 0)
+    # standard: S1 waits 90, S2 is stranded and counts at the worst delay (90) -> mean 90; elite: 30
+    assert m["class_delay_gap"] == 60.0
+    assert m["class_stranded_gap"] == 0.5  # half the standard class is stranded, none of the elite
+    one_class = compute_metrics({"A": group("A", 1)}, {"A": rebooked("A", 10)}, [], 0)
+    assert one_class["class_delay_gap"] == 0.0 and one_class["class_stranded_gap"] == 0.0
+
+
 def test_the_metric_keys_are_stable():
     # other modules, the API and the dashboard read these keys; renaming one is a contract change
     assert set(compute_metrics({}, {}, [], 0)) == {
         "passengers_total", "passengers_recovered", "recovered_pct", "passengers_rebooked", "passengers_refund",
-        "passengers_pending_approval", "passengers_stranded", "mean_delay_minutes", "median_delay_minutes",
-        "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections", "delay_gini", "groups_split",
-        "accessibility_violations", "hard_constraint_violations", "messages_exchanged",
+        "passengers_pending_approval", "passengers_stranded", "passengers_delayed_3h_plus", "mean_delay_minutes",
+        "median_delay_minutes", "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections", "delay_gini",
+        "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
+        "hard_constraint_violations", "messages_exchanged",
     }  # fmt: skip

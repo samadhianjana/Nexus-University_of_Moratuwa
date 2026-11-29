@@ -51,14 +51,24 @@ export const api = {
   },
 
   // Server-Sent Events stream of protocol messages. Returns a function that closes the stream.
+  // `onEnd` runs once, when the run ends or the stream breaks (e.g. the backend restarted), so the
+  // caller can always fetch the final result.
   streamEvents(runId, onEvent, onEnd) {
     const es = new EventSource(`/api/runs/${runId}/events`);
-    es.onmessage = (e) => onEvent(JSON.parse(e.data));
-    es.addEventListener("end", () => {
+    let ended = false;
+    const end = () => {
       es.close();
-      onEnd?.();
-    });
-    es.onerror = () => es.close();
-    return () => es.close();
+      if (!ended) {
+        ended = true;
+        onEnd?.();
+      }
+    };
+    es.onmessage = (e) => onEvent(JSON.parse(e.data));
+    es.addEventListener("end", end);
+    es.onerror = end;
+    return () => {
+      ended = true; // closed on purpose: no final fetch
+      es.close();
+    };
   },
 };

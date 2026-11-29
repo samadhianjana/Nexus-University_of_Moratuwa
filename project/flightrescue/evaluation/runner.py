@@ -7,35 +7,57 @@ Methods
     flightrescue_no_negotiation       ablations: airlines post every free seat at the base price
     flightrescue_no_passengers        ablation: passenger agents express no preferences
     flightrescue_no_negotiation_no_passengers
+    stale_age_NN, stale_hidden_NN     information sweep: the stale-data planner with NN minutes of staleness
+                                      (nothing hidden) or NN% of partner flights hidden (fresh data)
 
-Scenarios
-    Size scenarios (30, 90, 250 and 500 passengers, normal and high load) run every method.
-    Stress scenarios (extra cancellations, seat loss, lost or delayed messages, a failed airline) only exist
-    inside the federated simulation, so they run the federated system and its ablations.
+Scenarios (proposal 5.3)
+    Size: 30, 90, 250 and 500 passengers, normal and high load.
+    Stress: 2 and 4 cancellations, seat loss (5%, 15%, 30%), lost or delayed messages, a failed airline,
+        strict and flexible passengers. Every method faces the same events: the baselines replay them
+        through evaluation/stress.py.
+    Information: how the central planner degrades as its data gets older or more partial, next to the
+        federated system and the oracle on the same seeds (the hypothesis in proposal 5.5).
 """
 
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable
+from functools import partial
 
 from ..agents.ablation import apply_ablations
 from ..baselines import fifo, oracle, single_agent, stale_central
 from ..config import RUNS_DIR, ProtocolConfig
-from ..data.generator import generate_scenario
+from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
 from ..simulation import RunOptions, Simulation
 from . import stats
+from .stress import PlanFn, StressEvents, run_central
 
 DEFAULT_SEEDS = list(range(30))
-BASELINES: dict[str, Callable] = {
-    "fifo": fifo.solve,
-    "single_agent": single_agent.solve,
-    "oracle": oracle.solve,
-    "stale_central": stale_central.solve,
+
+
+def _oracle_plan(sc, planner, free, pnrs):
+    return oracle.plan(sc, planner, free, pnrs=pnrs)[0]
+
+
+BASELINES: dict[str, PlanFn] = {
+    "fifo": fifo.plan,
+    "single_agent": single_agent.plan,
+    "oracle": _oracle_plan,
+    "stale_central": stale_central.plan,  # 10 minutes stale, 30% of partner flights hidden
+    "stale_central_retry": partial(stale_central.plan, retries=3),  # the same, replanning failed bookings
 }
+FULL_INFORMATION = {"oracle"}  # sees every free seat, reserves included; every other method only sellable seats
+STALENESS_MINUTES = (0, 5, 10, 20, 30)
+HIDDEN_SHARES = (0.0, 0.3, 0.6, 0.9)
+INFORMATION_SWEEP: dict[str, PlanFn] = {
+    **{f"stale_age_{m:02d}": partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0) for m in STALENESS_MINUTES},
+    **{f"stale_hidden_{round(h * 100):02d}": partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h) for h in HIDDEN_SHARES},
+}
+CENTRAL_METHODS: dict[str, PlanFn] = {**BASELINES, **INFORMATION_SWEEP}
 ABLATIONS: dict[str, dict] = {
     "flightrescue_no_negotiation": {"negotiation": False},
     "flightrescue_no_passengers": {"passenger_agents": False},
@@ -50,33 +72,50 @@ class Scenario:
     high_load: bool = False
     options: dict = field(default_factory=dict)  # extra RunOptions fields (cancellations, seat loss, ...)
     protocol: dict = field(default_factory=dict)  # ProtocolConfig fields (message loss, delay, ...)
-    baselines: bool = True  # False: the scenario has events only the federated simulation can replay
+    baselines: bool = True  # False: run only the federated system (and its ablations, if asked)
     data_source: str = "synthetic"  # "bts": real flights from the BTS On-Time file (see data/README.md)
+    extra_methods: tuple[str, ...] = ()  # more central methods for this scenario only (e.g. the information sweep)
+
+
+def _prefix(data_source: str) -> str:
+    return "bts_" if data_source == "bts" else ""
 
 
 def size_scenarios(sizes=(30, 90, 250, 500), loads=(False, True), data_source: str = "synthetic") -> list[Scenario]:
-    prefix = "bts_" if data_source == "bts" else ""
-    return [Scenario(f"{prefix}n{n:03d}_{'high' if hl else 'normal'}", n, hl, data_source=data_source) for n in sizes for hl in loads]
+    p = _prefix(data_source)
+    return [Scenario(f"{p}n{n:03d}_{'high' if hl else 'normal'}", n, hl, data_source=data_source) for n in sizes for hl in loads]
 
 
-def stress_scenarios(passengers: int = 90, data_source: str = "synthetic") -> list[Scenario]:
-    prefix = "bts_" if data_source == "bts" else ""
+def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: str = "synthetic") -> list[Scenario]:
+    """Each stress case on its own, at one size. High load by default: with spare seats everywhere, every
+    method recovers everyone and the stress shows nothing."""
     stress = [
         ("cancel_2", {"options": {"cancellations": 2}}),
         ("cancel_4", {"options": {"cancellations": 4}}),
-        ("seat_loss", {"options": {"seat_loss_events": 2}}),
+        ("seat_loss_05", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.05}}),
+        ("seat_loss_15", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.15}}),
+        ("seat_loss_30", {"options": {"seat_loss_events": 2, "seat_loss_fraction": 0.30}}),
         ("msg_loss_20", {"protocol": {"message_loss_probability": 0.2}}),
         ("msg_delay_3s", {"protocol": {"message_delay_seconds": 3.0}}),
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
+        ("prefs_strict", {"options": {"preferences": "strict"}}),
+        ("prefs_flexible", {"options": {"preferences": "flexible"}}),
     ]
-    return [Scenario(prefix + name, passengers, baselines=False, data_source=data_source, **kw) for name, kw in stress]
+    p = _prefix(data_source)
+    return [Scenario(p + name, passengers, high_load, data_source=data_source, **kw) for name, kw in stress]
+
+
+def information_scenarios(sizes=(90,), data_source: str = "synthetic") -> list[Scenario]:
+    """The information sweep at high load (where seats are scarce enough for stale data to matter)."""
+    p = _prefix(data_source)
+    return [Scenario(f"{p}info_n{n:03d}_high", n, True, data_source=data_source, extra_methods=tuple(INFORMATION_SWEEP)) for n in sizes]
 
 
 def scenario_matrix(quick: bool = False, data_source: str = "synthetic") -> list[Scenario]:
     """The full matrix, or a small one for a fast check. `data_source="bts"` runs it on real flights."""
     if quick:
-        return size_scenarios((30, 90), (False, True), data_source) + stress_scenarios(30, data_source)[:2]
-    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source)
+        return size_scenarios((30, 90), (False, True), data_source) + stress_scenarios(30, data_source=data_source)[:2]
+    return size_scenarios(data_source=data_source) + stress_scenarios(data_source=data_source) + information_scenarios(data_source=data_source)
 
 
 def run_flightrescue(
@@ -101,24 +140,46 @@ def run_flightrescue(
     sim.run()
     if auto_approve:
         sim.resolve_approvals(approve=True)
-    return sim.metrics
+    return {**sim.metrics, "passengers_replanned": sim.coordinator.passengers_replanned}
 
 
 def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -> list[str]:
     names = ["flightrescue"]
     if baselines and sc.baselines:
-        names += list(BASELINES)
+        names += list(BASELINES) + [m for m in sc.extra_methods if m not in BASELINES]
     if ablations:
         names += list(ABLATIONS)
     return names
 
 
+def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
+    """A baseline (or information-sweep variant) on the scenario's seed, under the scenario's stress events."""
+    scenario = apply_preferences(
+        generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source), sc.options.get("preferences", "mixed")
+    )
+    assignments, planner = run_central(
+        scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION
+    )
+    metrics = planner.metrics(assignments)
+    if method.startswith("stale_"):
+        metrics["replay_failures"] = stale_central.replay_failures(assignments)
+    metrics["passengers_replanned"] = planner.passengers_replanned
+    return metrics
+
+
 def run_method(method: str, seed: int, sc: Scenario, auto_approve: bool = True) -> dict:
+    """Metrics of one method on one seed, plus `runtime_seconds`: the wall-clock time to build and solve it."""
+    start = time.perf_counter()
+    metrics = _run_method(method, seed, sc, auto_approve)
+    return {**metrics, "runtime_seconds": round(time.perf_counter() - start, 4)}
+
+
+def _run_method(method: str, seed: int, sc: Scenario, auto_approve: bool) -> dict:
     if method == "flightrescue":
         return run_flightrescue(seed, sc.passengers, sc=sc, auto_approve=auto_approve)
     if method in ABLATIONS:
         return run_flightrescue(seed, sc.passengers, ABLATIONS[method], sc, auto_approve)
-    return BASELINES[method](generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source))
+    return run_central_method(method, seed, sc)
 
 
 def run_matrix(

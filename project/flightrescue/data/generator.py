@@ -83,6 +83,37 @@ def _make_groups(rng: random.Random, n_passengers: int, disrupted: Flight, size_
     return groups
 
 
+PREFERENCE_PROFILES = ("mixed", "strict", "flexible")
+STRICT_DEADLINE_MINUTES = 360  # strict profile: arrive at most 6 h after the original arrival
+
+
+def apply_preferences(sc: Scenario, profile: str = "mixed") -> Scenario:
+    """Make every passenger group stricter or more flexible, in place (proposal 5.3: strict vs flexible).
+
+    * mixed: the generated mix (about 15% with a deadline, 60% accept an overnight arrival). Unchanged.
+    * strict: every group must arrive within STRICT_DEADLINE_MINUTES (or its own earlier deadline), nobody
+      accepts an overnight arrival, and every family stays together.
+    * flexible: no deadlines, everyone accepts an overnight arrival.
+
+    No random numbers are drawn, so flights, sizes and everything else stay exactly as generated.
+    """
+    if profile not in PREFERENCE_PROFILES:
+        raise ValueError(f"unknown preference profile {profile!r}; use one of {PREFERENCE_PROFILES}")
+    if profile == "mixed":
+        return sc
+    for g in sc.groups.values():
+        if profile == "strict":
+            latest = g.scheduled_arrival + STRICT_DEADLINE_MINUTES
+            g.deadline = latest if g.deadline is None else min(g.deadline, latest)
+            g.overnight_ok = False
+            g.keep_together = g.size > 1
+        else:
+            g.deadline = None
+            g.overnight_ok = True
+    sc.meta["preferences"] = profile
+    return sc
+
+
 def generate_scenario(seed: int = 42, n_passengers: int = 90, high_load: bool = False, source: str = "synthetic", **bts) -> Scenario:
     """Build a scenario. `source="bts"` uses real flights (extra keywords go to `generate_bts_scenario`)."""
     if source == "bts":

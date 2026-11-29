@@ -85,7 +85,8 @@ python main.py simulate --data-source bts                   # a run on real BTS 
 ```
 
 The benchmark compares the federated system with FIFO, a single planner, a full-information oracle and a
-stale-data central optimiser on the same seeds, and writes paired confidence intervals and p-values. Escalated
+stale-data central optimiser on the same seeds, under the same stress events, plus a sweep over how stale or
+partial the central planner's data is. It writes paired confidence intervals and p-values. Escalated
 plans are approved by a simulated controller in batch runs (`--no-auto-approve` to turn that off).
 
 Scenario options for `simulate` (the same options are fields of `POST /api/runs`):
@@ -94,6 +95,8 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 |---|---|
 | `--cancellations N` | Cancel N flights in total: the original, then the busiest rebooked flights, replanning after each |
 | `--seat-loss-events N` | After round 1, the N busiest flights lose seats; bumped passengers are replanned |
+| `--seat-loss-fraction F` | ...each losing its spare seats plus a share F of the rebooked seats on it (default 0.5) |
+| `--preferences P` | Passenger flexibility: `mixed` (generated), `strict` (arrive within 6 h, no overnight) or `flexible` (no deadlines) |
 | `--failed-airline UA` | That airline's agent stops answering |
 | `--failed-airline-round R` | ...from negotiation round R (default 1, from the start) |
 | `--failed-passengers F` | A share F (0 to 1) of passenger agents never answer |

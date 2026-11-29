@@ -24,6 +24,17 @@ export default function App() {
 
   const refreshRun = useCallback(async (id) => setRun(await api.getRun(id)), []);
 
+  // Fetch the result once the stream ends. If it ended early (the stream broke), keep polling
+  // until the run is finished, so the outcome panel never stays on "in progress".
+  const finishRun = useCallback(async (id) => {
+    for (let i = 0; i < 120; i++) {
+      const r = await api.getRun(id).catch(() => null);
+      if (r) setRun(r);
+      if (r && !["created", "running"].includes(r.status)) return;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }, []);
+
   const startRun = async (options) => {
     closeStream?.();
     setStartError(null);
@@ -36,7 +47,7 @@ export default function App() {
         api.streamEvents(
           run_id,
           (msg) => setEvents((prev) => [...prev, msg]),
-          () => refreshRun(run_id)
+          () => finishRun(run_id)
         )
       );
     } catch (e) {

@@ -25,7 +25,13 @@ METRICS = {
     "mean_delay_minutes": "Mean delay (min)",
     "total_cost": "Total transfer cost",
     "delay_gini": "Delay inequality (Gini)",
+    "class_delay_gap": "Delay gap between priority classes (min)",
+    "passengers_delayed_3h_plus": "Passengers delayed 3 h or more",
+    "accessibility_violations": "Assisted passengers on unsuitable itineraries",
+    "hard_constraint_violations": "Hard-constraint violations",
     "messages_exchanged": "Messages exchanged",
+    "passengers_replanned": "Passengers replanned (recomputation)",
+    "runtime_seconds": "Run time (s)",
 }
 METHOD_ORDER = [
     "flightrescue",
@@ -33,11 +39,19 @@ METHOD_ORDER = [
     "single_agent",
     "fifo",
     "stale_central",
+    "stale_central_retry",
     "flightrescue_no_negotiation",
     "flightrescue_no_passengers",
     "flightrescue_no_negotiation_no_passengers",
 ]
-COLOURS = {"flightrescue": "#1f77b4", "oracle": "#2ca02c", "single_agent": "#9467bd", "fifo": "#7f7f7f", "stale_central": "#d62728"}
+COLOURS = {
+    "flightrescue": "#1f77b4",
+    "oracle": "#2ca02c",
+    "single_agent": "#9467bd",
+    "fifo": "#7f7f7f",
+    "stale_central": "#d62728",
+    "stale_central_retry": "#ff7f0e",
+}
 
 
 def _methods(rows: list[dict]) -> list[str]:

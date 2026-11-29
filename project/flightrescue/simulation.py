@@ -15,7 +15,7 @@ from .agents import (
 )
 from .bus import EventBus, NetworkModel
 from .config import RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import Scenario, generate_scenario
+from .data.generator import Scenario, apply_preferences, generate_scenario
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -37,6 +37,7 @@ class RunOptions:
     failed_passenger_fraction: float = 0.0  # share of passenger agents that never answer
     seat_loss_events: int = 0  # busiest flights that lose inventory after round 1
     seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
+    preferences: str = "mixed"  # passenger flexibility: "mixed", "strict" or "flexible" (data/generator.py)
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
@@ -49,7 +50,9 @@ class Simulation:
         self.status = "created"
         self.metrics: dict = {}
         self.db = db
-        self.scenario: Scenario = generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source)
+        self.scenario: Scenario = apply_preferences(
+            generate_scenario(opts.seed, opts.passengers, opts.high_load, source=opts.data_source), opts.preferences
+        )
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
@@ -173,7 +176,11 @@ class Simulation:
     def _compute_metrics(self) -> dict:
         sc = self.scenario
         return compute_metrics(
-            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
+            sc.groups,
+            self.coordinator.assignments,
+            self.verifier.audit(self.coordinator.assignments, sc.groups),
+            len(self.bus),
+            flights=sc.flights,
         )
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
@@ -187,9 +194,16 @@ class Simulation:
             for req in self.approvals.list("pending")
         )
         if decided:
-            self.metrics = self._compute_metrics()
-            self.persist()
+            self.refresh_results()
         return decided
+
+    def refresh_results(self) -> None:
+        """After a controller decision on a finished run: recompute the metrics and store them with the
+        assignments, so the run history shows the outcome after the decision, not before it."""
+        if self.status != "finished":
+            return  # a running simulation computes its metrics when it ends
+        self.metrics = self._compute_metrics()
+        self.persist()
 
     def _run(self) -> dict:
         sc = self.scenario

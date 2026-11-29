@@ -1,5 +1,5 @@
 from flightrescue.baselines import fifo, oracle, single_agent, stale_central
-from flightrescue.baselines.common import Planner
+from flightrescue.baselines.common import Planner, reserves, sellable_seats
 from flightrescue.config import ObjectiveWeights
 from flightrescue.data.generator import generate_scenario
 from flightrescue.evaluation.metrics import compute_metrics
@@ -59,11 +59,43 @@ def test_baselines_respect_deadlines_and_capacity():
     assert fifo.solve(generate_scenario(2, 250, True))["hard_constraint_violations"] == 0
 
 
-def test_stale_central_with_fresh_full_data_matches_the_oracle():
-    o = oracle.solve(generate_scenario(2, 90), time_limit_s=5)
+def test_stale_central_with_fresh_full_data_matches_the_oracle_on_the_same_seats():
+    sc = generate_scenario(2, 90)
+    planner = Planner(sc)
+    o = planner.metrics(oracle.plan(sc, planner, free=sellable_seats(sc), time_limit_s=5)[0])
     s = stale_central.solve(generate_scenario(2, 90), staleness_minutes=0, hidden_fraction=0.0, time_limit_s=5)
     assert s["replay_failures"] == 0
     assert {k: v for k, v in s.items() if k != "replay_failures"} == o
+
+
+def test_central_methods_never_book_an_airlines_reserve_but_the_oracle_may():
+    for seed in range(3):
+        sc = generate_scenario(seed, 90, True)
+        sellable = sellable_seats(sc)
+        for plan in (fifo.plan, single_agent.plan):
+            a = plan(sc, Planner(sc), sellable)
+            used: dict[str, int] = {}
+            for x in a.values():
+                if x.status == "rebooked":
+                    for f in x.itinerary.flight_ids:
+                        used[f] = used.get(f, 0) + sc.groups[x.pnr].size
+            assert all(n <= sellable[f] for f, n in used.items()), (seed, plan)
+    # the reserve is real seats, so the oracle (which may use it) recovers at least as many
+    sc = lambda: generate_scenario(1, 90, True)  # noqa: E731
+    assert oracle.solve(sc(), time_limit_s=5)["passengers_recovered"] >= single_agent.solve(sc())["passengers_recovered"]
+    assert sum(reserves(sc()).values()) > 0
+
+
+def test_retrying_failed_bookings_never_delivers_less_and_counts_the_recomputation():
+    for seed in range(3):
+        sc = lambda: generate_scenario(seed, 90, True)  # noqa: E731
+        once = stale_central.solve(sc(), staleness_minutes=10, hidden_fraction=0.0, time_limit_s=3)
+        s = sc()
+        planner = Planner(s)
+        a = stale_central.plan(s, planner, sellable_seats(s), staleness_minutes=10, hidden_fraction=0.0, time_limit_s=3, retries=3)
+        assert stale_central.replay_failures(a) <= once["replay_failures"]
+        assert planner.passengers_replanned > 0  # the first plan failed somewhere, so it planned again
+        assert planner.metrics(a)["hard_constraint_violations"] == 0
 
 
 def test_stale_data_makes_plans_fail_and_hiding_partners_costs_recovery():

@@ -212,13 +212,14 @@ class Database:
     # ------------------------------------------------------------------ approvals
 
     def save_approval(self, run_id: str, req: dict) -> None:
-        decided_at = time.time() if req.get("status") in ("approved", "rejected") else None
+        decided_at = time.time() if req.get("status") in ("approved", "rejected", "modified") else None
         self._exec(
             """INSERT INTO approvals(run_id, approval_id, pnr, reason, status, decided_by, decided_at, note, options, context)
                VALUES (?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(run_id, approval_id) DO UPDATE SET
                  status=excluded.status, decided_by=excluded.decided_by,
-                 decided_at=COALESCE(excluded.decided_at, approvals.decided_at), note=excluded.note""",
+                 decided_at=COALESCE(approvals.decided_at, excluded.decided_at), note=excluded.note,
+                 options=excluded.options""",
             (
                 run_id,
                 req["approval_id"],
