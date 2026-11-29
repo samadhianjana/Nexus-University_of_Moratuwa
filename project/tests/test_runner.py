@@ -11,7 +11,7 @@ KEYS = set(compute_metrics({}, {}, [], 0))
 
 def test_every_method_runs_on_every_seed_of_every_scenario():
     rows = runner.run_matrix([0, 1], SMALL, db=None)
-    methods = {"flightrescue", "fifo", "single_agent", "oracle", "stale_central", "stale_central_retry"}
+    methods = {"flightrescue", "fifo", "single_agent", "single_agent_informed", "oracle", "stale_central", "stale_central_retry"}
     for sc in ("small_normal", "small_high"):
         for seed in (0, 1):
             assert {r["method"] for r in rows if r["scenario"] == sc and r["seed"] == seed} == methods

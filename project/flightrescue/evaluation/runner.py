@@ -29,7 +29,7 @@ from functools import partial
 
 from ..agents.ablation import apply_ablations
 from ..baselines import fifo, oracle, single_agent, stale_central
-from ..baselines.common import free_seats, sellable_seats
+from ..baselines.common import free_seats, sellable_seats, with_passenger_confirmation
 from ..config import RUNS_DIR, ProtocolConfig
 from ..data.generator import apply_preferences, generate_scenario
 from ..db import Database
@@ -51,12 +51,26 @@ BASELINES: dict[str, PlanFn] = {
     "stale_central": stale_central.plan,  # 10 minutes stale, 30% of partner flights hidden
     "stale_central_retry": partial(stale_central.plan, retries=3),  # the same, replanning failed bookings
 }
+# Realistic central methods plan from the public booking record and have each plan confirmed by the passenger
+# (baselines/common.py). "single_agent_informed" is the single agent reading every passenger's private
+# preferences, as the baselines did before: it shows what that leaked information was worth.
+PUBLIC_VIEW = True
+for _name in ("fifo", "single_agent", "stale_central", "stale_central_retry"):
+    if PUBLIC_VIEW:
+        BASELINES[_name] = with_passenger_confirmation(BASELINES[_name])
+BASELINES["single_agent_informed"] = single_agent.plan
 FULL_INFORMATION = {"oracle"}  # sees every free seat, reserves included; every other method only sellable seats
 STALENESS_MINUTES = (0, 5, 10, 20, 30)
 HIDDEN_SHARES = (0.0, 0.3, 0.6, 0.9)
 INFORMATION_SWEEP: dict[str, PlanFn] = {
-    **{f"stale_age_{m:02d}": partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0) for m in STALENESS_MINUTES},
-    **{f"stale_hidden_{round(h * 100):02d}": partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h) for h in HIDDEN_SHARES},
+    **{
+        f"stale_age_{m:02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=m, hidden_fraction=0.0))
+        for m in STALENESS_MINUTES
+    },
+    **{
+        f"stale_hidden_{round(h * 100):02d}": with_passenger_confirmation(partial(stale_central.plan, staleness_minutes=0, hidden_fraction=h))
+        for h in HIDDEN_SHARES
+    },
 }
 CENTRAL_METHODS: dict[str, PlanFn] = {**BASELINES, **INFORMATION_SWEEP}
 ABLATIONS: dict[str, dict] = {
@@ -190,6 +204,7 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     view = free_seats(scenario) if method in FULL_INFORMATION else sellable_seats(scenario)
     metrics["inventory_revealed_pct"] = inventory_revealed_pct({f: n for f, n in view.items() if f not in hidden}, scenario)
     metrics["reserve_seats_released"] = 0
+    metrics["passengers_rejected_plan"] = planner.passengers_rejected
     return metrics
 
 

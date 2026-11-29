@@ -118,3 +118,24 @@ def test_oracle_always_returns_a_plan_even_with_almost_no_time():
 
 def test_fifo_costs_are_priced_like_the_other_methods():
     assert fifo.solve(generate_scenario(1, 90))["total_cost"] > 0
+
+
+def test_public_view_hides_private_preferences_and_passengers_confirm():
+    from flightrescue.baselines import single_agent
+    from flightrescue.baselines.common import Planner, public_scenario, sellable_seats, with_passenger_confirmation
+    from flightrescue.data.generator import generate_scenario
+
+    sc = generate_scenario(3, 90, True)
+    view = public_scenario(sc)
+    assert all(g.deadline is None and not g.prefers_refund and g.overnight_ok for g in view.groups.values())
+    assert any(g.deadline is not None for g in sc.groups.values())  # the real scenario is untouched
+    planner = Planner(sc)
+    out = with_passenger_confirmation(single_agent.plan)(sc, planner, sellable_seats(sc))
+    for pnr, a in out.items():
+        g = sc.groups[pnr]
+        if g.prefers_refund:
+            assert a.status == "refund"
+        if a.status == "rebooked":  # every delivered plan was accepted by the passenger's real preferences
+            assert planner._agents[pnr].acceptable(a.itinerary)[0]
+            assert g.deadline is None or a.itinerary.arrival <= g.deadline
+    assert planner.metrics(out)["hard_constraint_violations"] == 0
