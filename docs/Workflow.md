@@ -51,7 +51,13 @@
 - [x] Airport agent: closures, curfews, transfer slot limits; class fairness in J(R); EU261 / US DOT policy rules
 - [x] Ablation switches: negotiation off, passenger agents off (`agents/ablation.py`)
 - [x] Global oracle, stale-data central optimiser, single-agent baseline (`baselines/`)
-- [ ] Group splitting with human approval: agent side done (`propose_split`); the coordinator does not call it yet
+- [x] Group splitting with consent and human approval, called by the coordinator (`Assignment.parts`)
+- [x] Federation mechanisms: optimal round matching, reserve seats released at a premium under scarcity, overnight
+      compensation asked by passenger agents (`agents/`)
+- [x] Fair comparison: public view of passengers for central planners, airlines-alone status quo baseline, hub-wide
+      multi-carrier disruptions, market sales during negotiation, outages with failover, one sales rate for all
+- [x] Metrics: inventory revealed, airline economics and interline balance, rule violations (verifier ablation),
+      oracle solver status; scale scenarios (`--scale`)
 - [x] Delayed and lost messages, timeouts, retries, failed and late-failing airline agents (`bus.py`, `coordinator.py`)
 - [x] Seat loss during negotiation, multiple cancellations (`holds.py`, `simulation.py`)
 - [x] Controller "modify plan" action (`human.py`, `coordinator.py`, `/api/runs/{id}/approvals/{id}/modify`)
