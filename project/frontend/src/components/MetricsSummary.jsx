@@ -1,29 +1,95 @@
-const TILES = [
-  ["passengers_rebooked", "Rebooked"],
-  ["passengers_refund", "Refund"],
-  ["passengers_pending_approval", "Awaiting approval"],
-  ["passengers_stranded", "Stranded"],
-  ["mean_delay_minutes", "Mean delay (min)"],
-  ["p95_delay_minutes", "P95 delay (min)"],
-  ["hard_constraint_violations", "Constraint violations"],
-  ["messages_exchanged", "Messages"],
+import Icon from "./Icon.jsx";
+
+const STATUS_CHIP = { finished: "good", running: "info", created: "info", failed: "bad" };
+const SEGMENTS = [
+  ["passengers_rebooked", "Rebooked", "rebooked"],
+  ["passengers_refund", "Refund", "refund"],
+  ["passengers_pending_approval", "Awaiting approval", "pending"],
+  ["passengers_stranded", "Stranded", "stranded"],
 ];
 
-export default function MetricsSummary({ run, runId }) {
-  if (!runId) return <p className="muted">Start a scenario to see results.</p>;
-  if (!run) return <p className="muted">Run {runId} in progress…</p>;
-  const m = run.metrics || {};
-  return (
-    <div>
-      <h2>Outcome: run {runId}</h2>
-      <div className="tiles">
-        {TILES.map(([k, label]) => (
-          <div key={k} className="tile">
-            <div className="value">{m[k] ?? "–"}</div>
-            <div className="label">{label}</div>
-          </div>
-        ))}
+const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? "–" : Number(v).toFixed(d));
+
+export default function MetricsSummary({ run, runId, pending = 0, onReview }) {
+  if (!runId) {
+    return (
+      <div className="card">
+        <div className="empty">
+          <Icon name="radar" size={36} />
+          <strong>No recovery running</strong>
+          <span>Set up a scenario and cancel the flight to start a negotiation.</span>
+        </div>
       </div>
-    </div>
+    );
+  }
+
+  const m = run?.metrics || {};
+  const status = run?.status || "running";
+  const total = m.passengers_total || 0;
+  const violations = m.hard_constraint_violations;
+
+  return (
+    <section aria-label="Outcome">
+      <div className="section-head">
+        <div className="title">
+          <Icon name="chart" />
+          <h2>Outcome</h2>
+          <span className="chip mono">run {runId}</span>
+          <span className={`chip ${STATUS_CHIP[status] || ""}`}>{status === "running" || !run ? "in progress" : status}</span>
+        </div>
+        {pending > 0 && (
+          <button className="primary sm" onClick={onReview}>
+            <Icon name="shield" size={14} />
+            Review {pending} approval{pending > 1 ? "s" : ""}
+          </button>
+        )}
+      </div>
+
+      <div className="kpis">
+        <div className="kpi lead">
+          <div className="label">Passengers recovered</div>
+          <div className="value">
+            {num(m.recovered_pct, 1)}
+            <small>%</small>
+          </div>
+          <div className="bar" aria-hidden="true">
+            {SEGMENTS.map(([k, , cls]) => (
+              <span key={k} className={cls} style={{ width: total ? `${(100 * (m[k] || 0)) / total}%` : 0 }} />
+            ))}
+          </div>
+          <div className="legend">
+            {SEGMENTS.map(([k, label, cls]) => (
+              <span key={k}>
+                <i className={cls} />
+                {label} {num(m[k])}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="kpi">
+          <div className="label">Mean delay</div>
+          <div className="value">
+            {num(m.mean_delay_minutes)}
+            <small> min</small>
+          </div>
+          <div className="sub">P95 {num(m.p95_delay_minutes)} min</div>
+        </div>
+        <div className="kpi">
+          <div className="label">Transfer cost</div>
+          <div className="value">{m.total_cost == null ? "–" : Math.round(m.total_cost).toLocaleString()}</div>
+          <div className="sub">{num(m.connections)} connections</div>
+        </div>
+        <div className={`kpi ${violations > 0 ? "bad" : violations === 0 ? "good" : ""}`}>
+          <div className="label">Rule violations</div>
+          <div className="value">{num(violations)}</div>
+          <div className="sub">checked by the verifier</div>
+        </div>
+        <div className="kpi">
+          <div className="label">Messages</div>
+          <div className="value">{num(m.messages_exchanged)}</div>
+          <div className="sub">{num(m.groups_split)} groups split</div>
+        </div>
+      </div>
+    </section>
   );
 }
