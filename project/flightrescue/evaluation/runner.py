@@ -17,6 +17,7 @@ Scenarios
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable
@@ -114,6 +115,13 @@ def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -
 
 
 def run_method(method: str, seed: int, sc: Scenario, auto_approve: bool = True) -> dict:
+    """Metrics of one method on one seed, plus `runtime_seconds`: the wall-clock time to build and solve it."""
+    start = time.perf_counter()
+    metrics = _run_method(method, seed, sc, auto_approve)
+    return {**metrics, "runtime_seconds": round(time.perf_counter() - start, 4)}
+
+
+def _run_method(method: str, seed: int, sc: Scenario, auto_approve: bool) -> dict:
     if method == "flightrescue":
         return run_flightrescue(seed, sc.passengers, sc=sc, auto_approve=auto_approve)
     if method in ABLATIONS:

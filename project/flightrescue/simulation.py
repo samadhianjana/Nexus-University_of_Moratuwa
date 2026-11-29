@@ -173,7 +173,11 @@ class Simulation:
     def _compute_metrics(self) -> dict:
         sc = self.scenario
         return compute_metrics(
-            sc.groups, self.coordinator.assignments, self.verifier.audit(self.coordinator.assignments, sc.groups), len(self.bus)
+            sc.groups,
+            self.coordinator.assignments,
+            self.verifier.audit(self.coordinator.assignments, sc.groups),
+            len(self.bus),
+            flights=sc.flights,
         )
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:

@@ -63,7 +63,7 @@ class Planner:
 
     def metrics(self, assignments: dict[str, Assignment]) -> dict:
         violations = self.verifier.audit(assignments, self.sc.groups)
-        return compute_metrics(self.sc.groups, assignments, violations, messages=0)
+        return compute_metrics(self.sc.groups, assignments, violations, messages=0, flights=self.sc.flights)
 
 
 def free_seats(sc: Scenario) -> dict[str, int]:

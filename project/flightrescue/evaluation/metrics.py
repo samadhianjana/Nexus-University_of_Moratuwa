@@ -1,10 +1,21 @@
-"""Run-level metrics. All reported numbers come from stored runs, never edited by hand."""
+"""Run-level metrics. All reported numbers come from stored runs, never edited by hand.
+
+Every method (the federated system, its ablations and the baselines) is scored by `compute_metrics`, so the
+numbers are comparable. Passenger counts are per passenger, not per group: a family of four counts four times.
+
+The keys are a shared contract (see docs/RESPONSIBILITIES.md); tests/test_metrics.py pins them.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 
-from ..models import Assignment, PassengerGroup
+from ..agents.passenger import ASSISTED_MIN_CONNECTION
+from ..models import Assignment, Flight, PassengerGroup
+from ..objective import class_fairness
+
+LONG_DELAY_MINUTES = 180  # 3 h: the delay at which EU261 care and compensation questions start
+ASSISTED_MAX_LEGS = 2  # an assisted traveller may make at most one connection
 
 
 def gini(values: list[float]) -> float:
@@ -15,17 +26,46 @@ def gini(values: list[float]) -> float:
     return float((2 * np.arange(1, n + 1) - n - 1).dot(x) / (n * x.sum()))
 
 
+def accessibility_breaches(group: PassengerGroup, flight_ids: list[str], flights: dict[str, Flight] | None) -> list[str]:
+    """Why an itinerary is unsuitable for an assisted traveller ([] if it is suitable or the group is not assisted).
+
+    The rules are the passenger agent's (agents/passenger.py): at most one connection, and at least
+    ASSISTED_MIN_CONNECTION minutes for each one. Connection times need the flights; without them only the number
+    of connections is checked.
+    """
+    if not group.accessibility:
+        return []
+    out = []
+    if len(flight_ids) > ASSISTED_MAX_LEGS:
+        out.append(f"{len(flight_ids) - 1} connections")
+    if flights is not None:
+        legs = [flights.get(fid) for fid in flight_ids]
+        if all(f is not None for f in legs):
+            short = [b.dep - a.arr for a, b in zip(legs, legs[1:]) if b.dep - a.arr < ASSISTED_MIN_CONNECTION]
+            if short:
+                out.append(f"{min(short)} min connection")
+    return out
+
+
 def compute_metrics(
     groups: dict[str, PassengerGroup],
     assignments: dict[str, Assignment],
     violations: list,
     messages: int,
+    flights: dict[str, Flight] | None = None,
 ) -> dict:
+    """Metrics for one finished plan.
+
+    `flights` is optional; with it, assisted connections are also checked for their length (see
+    `accessibility_breaches`).
+    """
     total_pax = sum(g.size for g in groups.values())
     by_status: dict[str, int] = {}
     delays: list[float] = []
     cost = 0.0
     connections = 0
+    accessibility = 0
+    long_delays = 0
     for pnr, g in groups.items():
         a = assignments.get(pnr)
         status = a.status if a else "stranded"
@@ -34,9 +74,14 @@ def compute_metrics(
             delays += [a.delay_minutes] * g.size
             cost += a.itinerary.price * g.size
             connections += (len(a.itinerary.flight_ids) - 1) * g.size
+            if a.delay_minutes >= LONG_DELAY_MINUTES:
+                long_delays += g.size
+            if accessibility_breaches(g, a.itinerary.flight_ids, flights):
+                accessibility += g.size
 
     recovered = by_status.get("rebooked", 0) + by_status.get("refund", 0)
     d = np.asarray(delays) if delays else np.zeros(1)
+    fairness = class_fairness(groups, assignments)
     return {
         "passengers_total": total_pax,
         "passengers_recovered": recovered,
@@ -45,6 +90,7 @@ def compute_metrics(
         "passengers_refund": by_status.get("refund", 0),
         "passengers_pending_approval": by_status.get("pending_approval", 0),
         "passengers_stranded": by_status.get("stranded", 0),
+        "passengers_delayed_3h_plus": long_delays,
         "mean_delay_minutes": round(float(d.mean()), 1),
         "median_delay_minutes": round(float(np.median(d)), 1),
         "p95_delay_minutes": round(float(np.percentile(d, 95)), 1),
@@ -52,8 +98,14 @@ def compute_metrics(
         "total_cost": round(cost, 2),
         "connections": connections,
         "delay_gini": round(gini(delays), 4),
-        "groups_split": 0,  # TODO: count once split itineraries are allowed
-        "accessibility_violations": 0,  # TODO
+        # Largest gap between priority classes (e.g. elite vs standard): mean delay in minutes, with stranded
+        # passengers counted at the run's worst delay, and share stranded (0 to 1). See objective.class_fairness.
+        "class_delay_gap": fairness["delay_gap"],
+        "class_stranded_gap": fairness["stranded_gap"],
+        # An Assignment holds one itinerary per group, so no plan can split a group yet. This becomes a real count
+        # when the coordinator calls PassengerCoalitionAgent.propose_split (needs a models.py change).
+        "groups_split": 0,
+        "accessibility_violations": accessibility,  # assisted passengers on an itinerary unsuitable for them
         "hard_constraint_violations": len(violations),
         "messages_exchanged": messages,
     }

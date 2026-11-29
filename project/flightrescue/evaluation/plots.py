@@ -25,7 +25,12 @@ METRICS = {
     "mean_delay_minutes": "Mean delay (min)",
     "total_cost": "Total transfer cost",
     "delay_gini": "Delay inequality (Gini)",
+    "class_delay_gap": "Delay gap between priority classes (min)",
+    "passengers_delayed_3h_plus": "Passengers delayed 3 h or more",
+    "accessibility_violations": "Assisted passengers on unsuitable itineraries",
+    "hard_constraint_violations": "Hard-constraint violations",
     "messages_exchanged": "Messages exchanged",
+    "runtime_seconds": "Run time (s)",
 }
 METHOD_ORDER = [
     "flightrescue",

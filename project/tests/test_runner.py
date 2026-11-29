@@ -24,10 +24,19 @@ def test_stress_scenarios_run_only_the_federated_system_and_its_ablations():
     assert all(r["hard_constraint_violations"] == 0 for r in rows)
 
 
+def without_runtime(rows):
+    return [{k: v for k, v in r.items() if k != "runtime_seconds"} for r in rows]
+
+
 def test_results_are_repeatable():
     a = runner.run_matrix([0, 1], SMALL[:1])
     b = runner.run_matrix([0, 1], SMALL[:1])
-    assert a == b
+    assert without_runtime(a) == without_runtime(b)  # everything except the wall-clock time
+
+
+def test_every_row_records_its_run_time():
+    rows = runner.run_matrix([0], SMALL[:1], ablations=True)
+    assert all(isinstance(r["runtime_seconds"], float) and r["runtime_seconds"] >= 0 for r in rows)
 
 
 def test_matrix_covers_the_planned_sizes_and_stress_cases():
