@@ -48,7 +48,9 @@ BASELINES: dict[str, PlanFn] = {
     "single_agent": single_agent.plan,
     "oracle": _oracle_plan,
     "stale_central": stale_central.plan,  # 10 minutes stale, 30% of partner flights hidden
+    "stale_central_retry": partial(stale_central.plan, retries=3),  # the same, replanning failed bookings
 }
+FULL_INFORMATION = {"oracle"}  # sees every free seat, reserves included; every other method only sellable seats
 STALENESS_MINUTES = (0, 5, 10, 20, 30)
 HIDDEN_SHARES = (0.0, 0.3, 0.6, 0.9)
 INFORMATION_SWEEP: dict[str, PlanFn] = {
@@ -138,7 +140,7 @@ def run_flightrescue(
     sim.run()
     if auto_approve:
         sim.resolve_approvals(approve=True)
-    return sim.metrics
+    return {**sim.metrics, "passengers_replanned": sim.coordinator.passengers_replanned}
 
 
 def methods_for(sc: Scenario, baselines: bool = True, ablations: bool = False) -> list[str]:
@@ -155,10 +157,13 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     scenario = apply_preferences(
         generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source), sc.options.get("preferences", "mixed")
     )
-    assignments, planner = run_central(scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options))
+    assignments, planner = run_central(
+        scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION
+    )
     metrics = planner.metrics(assignments)
-    if CENTRAL_METHODS[method] is stale_central.plan or method in INFORMATION_SWEEP:
+    if method.startswith("stale_"):
         metrics["replay_failures"] = stale_central.replay_failures(assignments)
+    metrics["passengers_replanned"] = planner.passengers_replanned
     return metrics
 
 

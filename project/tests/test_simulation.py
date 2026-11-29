@@ -353,3 +353,57 @@ def test_assisted_groups_are_never_given_a_short_connection():
         if g.accessibility and a.status == "rebooked" and len(a.itinerary.flight_ids) > 1:
             legs = [sim.scenario.flights[f] for f in a.itinerary.flight_ids]
             assert all(b.dep - x.arr >= 90 for x, b in zip(legs, legs[1:]))
+
+
+def test_the_exchange_never_places_more_seats_than_an_airline_offered_in_a_round():
+    # Airlines decide how many seats to reveal; the coordinator must not hold more than that on a flight
+    # in one round (it did before: e.g. 1 seat offered, 5 held).
+    from flightrescue.messages import MessageType
+
+    for seed in range(3):
+        sim = Simulation(RunOptions(seed=seed, passengers=90, high_load=True, write_trace=False))
+        sim.run()
+        offered: dict[str, int] = {}
+        held: Counter = Counter()
+
+        def check():
+            over = {f: (offered.get(f, 0), n) for f, n in held.items() if n > offered.get(f, 0)}
+            assert not over, (seed, over)
+
+        for m in sim.bus.events_since(0):
+            if m.type == MessageType.CALL_FOR_CAPACITY:
+                check()
+                offered, held = {}, Counter()
+            elif m.type == MessageType.AIRLINE_OFFER:
+                offered[m.payload["flight_id"]] = m.payload["seats"]
+            elif m.type == MessageType.SEAT_HOLD:
+                for f in m.payload["flights"]:
+                    held[f] += sim.scenario.groups[m.payload["pnr"]].size
+            elif m.type == MessageType.RELEASE and m.payload.get("pnr"):
+                pass  # a released hold still counted: the check is stricter than needed
+        check()
+
+
+def test_airline_reserves_are_never_booked_by_the_exchange():
+    for seed in range(3):
+        sim = Simulation(RunOptions(seed=seed, passengers=90, high_load=True, write_trace=False))
+        before = {fid: f.seats_free for fid, f in sim.scenario.flights.items()}
+        sim.run()
+        sim.resolve_approvals(True)
+        used: Counter = Counter()
+        for a in sim.coordinator.assignments.values():
+            if a.status == "rebooked":
+                for f in a.itinerary.flight_ids:
+                    used[f] += sim.scenario.groups[a.pnr].size
+        for fid, n in used.items():
+            reserve = sim.scenario.airline_costs[sim.scenario.flights[fid].carrier].get("reserve_seats", 0)
+            assert n <= before[fid] - reserve, (seed, fid, n, before[fid], reserve)
+
+
+def test_lost_plans_are_counted_as_replanned_passengers():
+    sim = Simulation(RunOptions(seed=0, passengers=90, cancellations=2, write_trace=False))
+    sim.run()
+    assert sim.coordinator.passengers_replanned > 0
+    quiet = Simulation(RunOptions(seed=0, passengers=90, write_trace=False))
+    quiet.run()
+    assert quiet.coordinator.passengers_replanned == 0

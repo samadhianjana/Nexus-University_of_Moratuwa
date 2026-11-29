@@ -223,8 +223,7 @@ def decide(run_id: str, approval_id: str, d: Decision) -> dict:
     sim = _get_run(run_id)
     if not sim.coordinator.decide(approval_id, d.approve, d.controller, d.note):
         raise HTTPException(409, "approval not pending or not found")
-    if sim.status == "finished":
-        sim.persist()  # record the decision and the updated assignment
+    sim.refresh_results()  # record the decision, the updated assignment and the new metrics
     return {"ok": True}
 
 
@@ -235,8 +234,7 @@ def modify(run_id: str, approval_id: str, m: Modification) -> dict:
     ok, message = sim.coordinator.modify(approval_id, m.flight_ids, m.controller, m.note)
     if not ok:
         raise HTTPException(409, message)
-    if sim.status == "finished":
-        sim.persist()
+    sim.refresh_results()
     return {"ok": True, "message": message}
 
 

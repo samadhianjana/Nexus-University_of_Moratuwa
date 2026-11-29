@@ -19,7 +19,8 @@ PROCESSED_DATA_DIR = DATA_DIR / "processed"  # small slices cut from the raw fil
 BTS_PATH = Path(os.getenv("FLIGHTRESCUE_BTS", RAW_DATA_DIR / "bts_ontime.csv"))
 BTS_DATE = os.getenv("FLIGHTRESCUE_BTS_DATE") or None
 DB1B_PATH = Path(os.getenv("FLIGHTRESCUE_DB1B", RAW_DATA_DIR / "db1b_market.csv"))
-RUNS_DIR = PROJECT_ROOT / "runs"
+# Message traces and benchmark.json. A relative path is taken from the project folder, like FLIGHTRESCUE_DB.
+RUNS_DIR = PROJECT_ROOT / os.getenv("FLIGHTRESCUE_RUNS_DIR", "runs")
 
 
 @dataclass

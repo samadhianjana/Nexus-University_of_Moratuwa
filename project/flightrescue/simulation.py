@@ -194,9 +194,16 @@ class Simulation:
             for req in self.approvals.list("pending")
         )
         if decided:
-            self.metrics = self._compute_metrics()
-            self.persist()
+            self.refresh_results()
         return decided
+
+    def refresh_results(self) -> None:
+        """After a controller decision on a finished run: recompute the metrics and store them with the
+        assignments, so the run history shows the outcome after the decision, not before it."""
+        if self.status != "finished":
+            return  # a running simulation computes its metrics when it ends
+        self.metrics = self._compute_metrics()
+        self.persist()
 
     def _run(self) -> dict:
         sc = self.scenario

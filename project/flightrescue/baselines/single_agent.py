@@ -1,4 +1,4 @@
-"""Single-agent baseline: one planner that sees all inventory and plans alone, with no negotiation.
+"""Single-agent baseline: one planner that sees all sellable inventory and plans alone, with no negotiation.
 
 It calls the same tools the federated system uses (the flight graph, the constraint rules, the
 objective J(R)) but decides everything itself: it takes the groups in priority order and gives each the
@@ -18,7 +18,7 @@ from ..config import ObjectiveWeights
 from ..data.generator import Scenario
 from ..models import Assignment, Itinerary, PassengerGroup
 from ..objective import itinerary_cost
-from .common import Planner, free_seats
+from .common import Planner, sellable_seats
 
 
 def priority_key(g: PassengerGroup):
@@ -59,4 +59,4 @@ def plan(
 
 def solve(sc: Scenario, weights: ObjectiveWeights | None = None) -> dict:
     planner = Planner(sc)
-    return planner.metrics(plan(sc, planner, free_seats(sc), weights=weights))
+    return planner.metrics(plan(sc, planner, sellable_seats(sc), weights=weights))

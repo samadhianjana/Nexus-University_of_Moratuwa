@@ -47,3 +47,22 @@ def test_latest_benchmark_is_the_last_saved_even_when_the_clock_does_not_move(tm
     new = [{"method": "fifo", "seed": 0, "recovered_pct": 90.0}, {"method": "flightrescue", "seed": 0, "recovered_pct": 97.5}]
     db.save_benchmark("new", new, 90)
     assert db.latest_benchmark() == [{**r, "scenario": "base", "passengers": 90} for r in new]
+
+
+def test_a_modified_approval_keeps_its_new_plan_and_its_first_decision_time(tmp_path):
+    db = Database(tmp_path / "m.db")
+    db.create_run("r1", 0, 30, {}, None, "test")
+    req = {"approval_id": "AP1", "pnr": "P1", "reason": "cost", "status": "pending", "options": [{"flight_ids": ["A"]}]}
+    db.save_approval("r1", req)
+    db.save_approval("r1", {**req, "status": "modified", "decided_by": "occ", "options": [{"flight_ids": ["B", "C"]}]})
+    first = db.list_approvals("r1")[0]
+    assert first["status"] == "modified" and first["options"] == [{"flight_ids": ["B", "C"]}]
+    assert first["decided_at"] is not None
+    db.save_approval("r1", {**req, "status": "modified", "decided_by": "occ", "options": [{"flight_ids": ["B", "C"]}]})
+    assert db.list_approvals("r1")[0]["decided_at"] == first["decided_at"]  # saving again keeps the decision time
+
+
+def test_tests_write_traces_and_benchmark_json_outside_the_project():
+    from flightrescue.config import PROJECT_ROOT, RUNS_DIR
+
+    assert PROJECT_ROOT / "runs" != RUNS_DIR

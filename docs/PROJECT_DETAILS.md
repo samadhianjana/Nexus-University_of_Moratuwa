@@ -55,6 +55,9 @@ OR-Tools CP-SAT model built only from the carrier's private data:
 - Limits: never more than requested, never more than free seats minus the carrier's reserve, at most 90% of a
   flight's free seats, and at most 85% of the free seats across all requested flights in one call. The
   exchange therefore never sees the full inventory.
+- The offer is binding for the round: the coordinator never places more seats on a flight than its airline
+  offered in that round (before 29 Nov it only checked each group against the offer, so several groups together
+  could take more seats than were offered, including the airline's reserve).
 - Objective: maximise expected margin, seats × (price × acceptance − displacement cost). Acceptance falls with
   price on emptier flights; displacement cost (the value of keeping a seat for the airline's own sales) grows
   with the load factor. As a result, scarce seats are quoted higher and the seat budget goes first to flights
@@ -120,6 +123,7 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 | `oracle` | Full information. A global CP-SAT model chooses one itinerary per group (or stranded) to minimise the linear terms of J(R) under every flight's true free seats. An upper bound. Started from a greedy plan, so a short time limit never returns nothing |
 | `stale_central` | The oracle's optimiser working from an out-of-date snapshot (seats sold since, about 1% of capacity per minute) with a share of partner inventory hidden, then replayed against the true seats; groups whose planned seats are gone are stranded and counted in `replay_failures` |
 | `flightrescue_no_negotiation`, `_no_passengers`, `_no_negotiation_no_passengers` | Ablations: airlines post every free seat at the base price; passenger agents express no preferences and nobody opts for a refund |
+| `stale_central_retry` | The stale-data planner that replans the groups whose seats turned out to be gone, on a new (equally stale) snapshot, up to 3 times. Each retry is counted in `passengers_replanned` |
 | `stale_age_NN`, `stale_hidden_NN` | Information sweep: the stale-data planner with NN minutes of staleness and nothing hidden (0, 5, 10, 20, 30), or fresh data with NN% of partner flights hidden (0, 30, 60, 90) |
 
 **Scenarios** (proposal 5.3). Every scenario runs every method on the same seeds.
@@ -149,6 +153,16 @@ federated system, following the simulation's own rules:
 
 After a later disruption the oracle is no longer an upper bound: it replans with full knowledge of the present,
 not of the events still to come.
+
+**Airline reserves.** Each airline keeps a few seats per flight back (its private `reserve_seats`, 0 to 4). No
+airline releases them to anyone, so FlightRescue, FIFO, the single agent and the stale-data planner can only book
+the sellable seats (`baselines/common.py: sellable_seats`). Only the oracle may use them, as the upper bound.
+
+**Recomputation** (`passengers_replanned`, on every benchmark row): passengers whose plan was lost and had to be
+made again, after a cancellation, seat loss or (for the stale-data planner with retries) a failed booking.
+
+**Assumption to check:** the stale-data planner's loss depends on the assumed sales rate (1% of each flight's
+capacity per minute, `SALES_PER_MINUTE`). At high load that makes even a 5-minute-old snapshot badly wrong.
 
 **Controller in batch runs.** Plans above the cost threshold wait for a human. A batch run has no human, so the
 benchmark uses a simulated controller that approves them (`--no-auto-approve` turns this off; those passengers

@@ -15,6 +15,9 @@ Each event follows the simulation's own rule (simulation.py), so every method fa
 Message loss and delay only exist in a message protocol. A central planner reads one database, so those
 scenarios leave the baselines unchanged; the comparison then shows what the protocol costs.
 
+Seats: every method except the oracle may book only what airlines sell (free seats minus each airline's private
+reserve), as in the federated system. Seat loss and bumping work on the true free seats, as in holds.py.
+
 A failed airline is down from the start for the central methods (`failed_airline_round` is ignored): a
 central plan is made in one step, so there is no later round to fail in.
 """
@@ -25,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass, fields
 from typing import Callable, Iterable
 
-from ..baselines.common import Planner, free_seats
+from ..baselines.common import Planner, free_seats, reserves
 from ..data.generator import Scenario
 from ..models import Assignment
 
@@ -60,19 +63,34 @@ def remaining_seats(sc: Scenario, free: dict[str, int], assignments: dict[str, A
     return {fid: max(0, n) for fid, n in left.items()}
 
 
+class _Seats:
+    """True free seats (what seat loss and bumping work on, as in holds.py) and the reserve each airline keeps
+    back, which the method may not book (zero for the oracle)."""
+
+    def __init__(self, free: dict[str, int], reserve: dict[str, int]) -> None:
+        self.free = free
+        self.reserve = reserve
+
+    def bookable(self, sc: Scenario, assignments: dict[str, Assignment]) -> dict[str, int]:
+        left = remaining_seats(sc, self.free, assignments)
+        return {fid: max(0, n - self.reserve.get(fid, 0)) for fid, n in left.items()}
+
+
 def _on_flight(assignments: dict[str, Assignment], fid: str) -> list[str]:
     """Rebooked groups whose itinerary uses `fid`, in the order they were planned."""
     return [p for p, a in assignments.items() if a.status == "rebooked" and a.itinerary and fid in a.itinerary.flight_ids]
 
 
-def _replan(sc: Scenario, planner: Planner, plan: PlanFn, free: dict[str, int], assignments: dict, pnrs: list[str]) -> None:
+def _replan(sc: Scenario, planner: Planner, plan: PlanFn, seats: _Seats, assignments: dict, pnrs: list[str]) -> None:
     for p in pnrs:
         assignments[p] = Assignment(p, "stranded")  # releases its seats before the replan
     if pnrs:
-        assignments.update(plan(sc, planner, remaining_seats(sc, free, assignments), pnrs))
+        planner.passengers_replanned += sum(sc.groups[p].size for p in pnrs)
+        assignments.update(plan(sc, planner, seats.bookable(sc, assignments), pnrs))
 
 
-def _lose_seats(sc: Scenario, planner: Planner, plan: PlanFn, free: dict[str, int], assignments: dict, ev: StressEvents) -> None:
+def _lose_seats(sc: Scenario, planner: Planner, plan: PlanFn, seats: _Seats, assignments: dict, ev: StressEvents) -> None:
+    free = seats.free
     bumped: list[str] = []
     hit: set[str] = set()
     for _ in range(ev.seat_loss_events):
@@ -97,25 +115,31 @@ def _lose_seats(sc: Scenario, planner: Planner, plan: PlanFn, free: dict[str, in
             used -= sc.groups[p].size
             bumped.append(p)
             assignments[p] = Assignment(p, "stranded")
-    _replan(sc, planner, plan, free, assignments, bumped)
+    _replan(sc, planner, plan, seats, assignments, bumped)
 
 
-def run_central(sc: Scenario, plan: PlanFn, ev: StressEvents | None = None) -> tuple[dict[str, Assignment], Planner]:
+def run_central(
+    sc: Scenario, plan: PlanFn, ev: StressEvents | None = None, respect_reserves: bool = True
+) -> tuple[dict[str, Assignment], Planner]:
     """Plan every group with `plan`, then apply the stress events in the simulation's order (seat loss
     during the first recovery, then each extra cancellation). Changes `sc` (cancellations, capacities).
 
-    Returns the final assignments and the planner, whose `metrics` scores them.
+    `respect_reserves`: the method may not book the seats airlines keep back, like the federated system
+    (False only for the full-information oracle).
+
+    Returns the final assignments and the planner, whose `metrics` scores them and whose
+    `passengers_replanned` counts the passengers planned again after an event or a failed booking.
     """
     ev = ev or StressEvents()
     planner = Planner(sc)
-    free = free_seats(sc)
+    seats = _Seats(free_seats(sc), reserves(sc) if respect_reserves else {})
     if ev.failed_airline:
         for fid, f in sc.flights.items():
             if f.carrier == ev.failed_airline:
-                free[fid] = 0
-    assignments = dict(plan(sc, planner, free, None))
+                seats.free[fid] = 0
+    assignments = dict(plan(sc, planner, seats.bookable(sc, {}), None))
     if ev.seat_loss_events > 0:
-        _lose_seats(sc, planner, plan, free, assignments, ev)
+        _lose_seats(sc, planner, plan, seats, assignments, ev)
     for _ in range(ev.cancellations - 1):
         used = Counter(
             fid for a in assignments.values() if a.status == "rebooked" and a.itinerary for fid in a.itinerary.flight_ids
@@ -124,6 +148,6 @@ def run_central(sc: Scenario, plan: PlanFn, ev: StressEvents | None = None) -> t
             break
         fid = used.most_common(1)[0][0]
         sc.flights[fid].cancelled = True
-        free[fid] = 0
-        _replan(sc, planner, plan, free, assignments, _on_flight(assignments, fid))
+        seats.free[fid] = 0
+        _replan(sc, planner, plan, seats, assignments, _on_flight(assignments, fid))
     return assignments, planner

@@ -11,7 +11,7 @@ KEYS = set(compute_metrics({}, {}, [], 0))
 
 def test_every_method_runs_on_every_seed_of_every_scenario():
     rows = runner.run_matrix([0, 1], SMALL, db=None)
-    methods = {"flightrescue", "fifo", "single_agent", "oracle", "stale_central"}
+    methods = {"flightrescue", "fifo", "single_agent", "oracle", "stale_central", "stale_central_retry"}
     for sc in ("small_normal", "small_high"):
         for seed in (0, 1):
             assert {r["method"] for r in rows if r["scenario"] == sc and r["seed"] == seed} == methods
@@ -37,10 +37,17 @@ def test_the_information_sweep_runs_the_stale_planner_at_every_level():
     assert set(runner.methods_for(sc)) == {"flightrescue", *runner.BASELINES, *runner.INFORMATION_SWEEP}
     fresh = runner.run_central_method("stale_age_00", 0, sc)
     oracle = runner.run_central_method("oracle", 0, sc)
-    assert fresh["replay_failures"] == 0
-    assert {k: v for k, v in fresh.items() if k != "replay_failures"} == oracle  # fresh, complete data is the oracle
+    assert fresh["replay_failures"] == 0 and fresh["recovered_pct"] <= oracle["recovered_pct"]
     stale = runner.run_central_method("stale_age_30", 0, sc)
-    assert stale["replay_failures"] > 0 and stale["recovered_pct"] < oracle["recovered_pct"]
+    assert stale["replay_failures"] > 0 and stale["recovered_pct"] < fresh["recovered_pct"]
+    retry = runner.run_central_method("stale_central_retry", 0, sc)
+    assert retry["passengers_replanned"] > 0
+
+
+def test_every_row_reports_the_passengers_replanned():
+    rows = runner.run_matrix([0], [runner.Scenario("c2", 30, True, options={"cancellations": 2})])
+    assert all(isinstance(r["passengers_replanned"], int) for r in rows)
+    assert next(r for r in rows if r["method"] == "flightrescue")["passengers_replanned"] > 0  # the 2nd cancellation
 
 
 def test_preference_profiles_reach_both_the_simulation_and_the_baselines():
@@ -142,5 +149,5 @@ def test_matrix_can_run_on_real_flights(tmp_path, monkeypatch):
     monkeypatch.setattr("flightrescue.data.generator.BTS_PATH", write_bts_csv(tmp_path / "bts.csv"))
     monkeypatch.setattr("flightrescue.data.generator.BTS_DATE", "2024-01-16")
     rows = runner.run_matrix([0, 1], [runner.Scenario("bts_n030_normal", 30, data_source="bts")])
-    assert {r["method"] for r in rows} == {"flightrescue", "fifo", "single_agent", "oracle", "stale_central"}
+    assert {r["method"] for r in rows} == {"flightrescue", *runner.BASELINES}
     assert all(r["hard_constraint_violations"] == 0 and r["passengers_total"] == 30 for r in rows)

@@ -3,6 +3,10 @@
 Every baseline sees the same `Scenario`, applies the same hard constraints as the federated system
 (interline permission, connection times, deadlines, curfews, overnight and assisted-travel rules,
 refund requests) and is scored with the same metrics, so differences come from the method only.
+
+Seats: the realistic central methods (FIFO, single agent, stale-data planner) get the seats airlines will sell,
+`sellable_seats`, as the federated system does: no airline releases its private reserve. Only the oracle sees
+every free seat (`free_seats`), as the upper bound.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ class Planner:
         self.verifier = ConstraintVerifier(sc.flights, sc.interline, sc.min_connection)
         self._bus = EventBus("baseline")  # the passenger rules are reused; nothing is published
         self._agents = {p: PassengerCoalitionAgent(g, self._bus, schedule=sc.flights) for p, g in sc.groups.items()}
+        self.passengers_replanned = 0  # passengers whose plan was lost and had to be made again
 
     def price(self, flight: Flight) -> float:
         """Transfer price of one leg: the carrier's base price (a central planner knows it, no markup)."""
@@ -67,4 +72,17 @@ class Planner:
 
 
 def free_seats(sc: Scenario) -> dict[str, int]:
+    """Every free seat, reserves included: what only the full-information oracle may use."""
     return {fid: f.seats_free for fid, f in sc.flights.items()}
+
+
+def reserves(sc: Scenario) -> dict[str, int]:
+    """Seats each airline keeps back on every flight (its private `reserve_seats`). Airlines withhold them from
+    the exchange, so a realistic central planner cannot book them either."""
+    return {fid: int(sc.airline_costs.get(f.carrier, {}).get("reserve_seats", 0)) for fid, f in sc.flights.items()}
+
+
+def sellable_seats(sc: Scenario) -> dict[str, int]:
+    """Free seats an airline will actually sell to someone else: free seats minus its reserve."""
+    held_back = reserves(sc)
+    return {fid: max(0, n - held_back[fid]) for fid, n in free_seats(sc).items()}

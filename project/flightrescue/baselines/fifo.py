@@ -11,7 +11,7 @@ from collections.abc import Iterable
 
 from ..data.generator import Scenario
 from ..models import Assignment
-from .common import Planner, free_seats
+from .common import Planner, sellable_seats
 
 
 def plan(sc: Scenario, planner: Planner, free: dict[str, int], pnrs: Iterable[str] | None = None) -> dict[str, Assignment]:
@@ -36,4 +36,4 @@ def plan(sc: Scenario, planner: Planner, free: dict[str, int], pnrs: Iterable[st
 
 def solve(sc: Scenario) -> dict:
     planner = Planner(sc)
-    return planner.metrics(plan(sc, planner, free_seats(sc)))
+    return planner.metrics(plan(sc, planner, sellable_seats(sc)))
