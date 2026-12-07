@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nexus Air | Book flights, manage your trip</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a2342'/%3E%3Cpath d='M7 21 L25 9 L21 23 L16 18 Z' fill='%23f06543'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="advisory" id="advisory">
+    <span class="advisory-icon" aria-hidden="true">i</span>
+    <span>Travel advisory: winter weather may disrupt flights through Chicago O'Hare. <strong>Demo site:</strong> Nexus Air is fictional and every booking is synthetic.</span>
+    <button class="advisory-close" aria-label="Close advisory" onclick="document.getElementById('advisory').remove()">&times;</button>
+  </div>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="logo" href="/" aria-label="Nexus Air home">
+        <svg viewBox="0 0 48 48" class="logo-mark" aria-hidden="true">
+          <circle cx="24" cy="24" r="22" fill="none" stroke="currentColor" stroke-width="2"/>
+          <path d="M11 31 L37 15 L31 35 L24 27 Z" fill="#f06543"/>
+          <path d="M11 31 L24 27 L20 36 Z" fill="currentColor" opacity=".85"/>
+        </svg>
+        <span class="logo-text">NEXUS<span>AIR</span></span>
+      </a>
+      <nav class="main-nav" aria-label="Main">
+        <a href="#widget" data-tab="book">Book</a>
+        <a href="#widget" data-tab="manage">Manage</a>
+        <a href="#updates">Experience</a>
+        <a href="#miles">Nexus Miles</a>
+      </nav>
+      <div class="header-tools">
+        <a href="#" class="tool" onclick="openChat();return false;">Help</a>
+        <span class="tool lang">EN · LKR</span>
+        <a href="#widget" class="tool login" data-tab="manage">Log in | Sign up</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-sky" aria-hidden="true">
+      <div class="stars"></div>
+      <svg class="hero-plane" viewBox="0 0 620 240">
+        <g transform="rotate(-9 310 120)">
+          <path d="M318 112 L262 52 L300 52 L392 110 Z" fill="#c9d1e3"/>
+          <path d="M84 104 L52 34 L92 34 L148 102 Z" fill="#0a2342"/>
+          <path d="M64 120 Q64 102 98 100 L486 96 Q556 96 588 112 Q596 118 588 124 Q556 138 486 138 L98 140 Q64 140 64 120 Z" fill="#f4f6fb"/>
+          <path d="M98 140 L486 138 Q556 138 588 124 Q560 146 486 148 L104 150 Z" fill="#d9deea"/>
+          <path d="M92 132 L48 160 L84 162 L150 136 Z" fill="#0a2342"/>
+          <path d="M282 134 L214 214 L258 214 L384 136 Z" fill="#e4e9f3"/>
+          <ellipse cx="300" cy="164" rx="30" ry="12" fill="#b8c2d8"/>
+          <ellipse cx="274" cy="164" rx="6" ry="10" fill="#0a2342"/>
+          <path d="M548 106 Q566 106 576 113 L556 114 Q548 112 548 106 Z" fill="#0a2342"/>
+          <line x1="170" y1="110" x2="520" y2="106" stroke="#7d8aa8" stroke-width="3" stroke-dasharray="4 9" stroke-linecap="round"/>
+          <path d="M64 120 Q64 112 74 108 L486 104" stroke="#f06543" stroke-width="3" fill="none"/>
+          <text x="196" y="132" font-family="Georgia, serif" font-size="19" fill="#0a2342" letter-spacing="4">NEXUS AIR</text>
+        </g>
+      </svg>
+      <svg class="skyline" viewBox="0 0 1440 220" preserveAspectRatio="none">
+        <path d="M0 220 L0 150 L60 150 L60 110 L90 110 L90 140 L140 140 L140 80 L160 60 L180 80 L180 140 L240 140 L240 120 L300 120 L300 150 L360 150 L360 90 L380 90 L380 50 L392 30 L404 50 L404 90 L430 90 L430 140 L500 140 L500 100 L540 100 L540 150 L620 150 L620 70 L650 70 L650 150 L720 150 L720 120 L780 120 L780 60 L800 40 L820 60 L820 150 L900 150 L900 110 L960 110 L960 140 L1020 140 L1020 80 L1050 80 L1050 140 L1120 140 L1120 100 L1180 100 L1180 150 L1240 150 L1240 90 L1260 70 L1280 90 L1280 150 L1360 150 L1360 120 L1440 120 L1440 220 Z" fill="#0b1630"/>
+      </svg>
+    </div>
+    <div class="wrap hero-copy">
+      <h1>Your journey, protected</h1>
+      <p>Fares to San Francisco from LKR 182,400* · Free rebooking if your flight is disrupted</p>
+      <a href="#widget" class="btn btn-light" data-tab="book">Book now</a>
+    </div>
+  </section>
+
+  <section class="wrap widget" id="widget">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="book" role="tab"><span class="tab-ico">✈</span>Book a flight</button>
+      <button class="tab" data-tab="manage" role="tab"><span class="tab-ico">▤</span>Manage / Check in</button>
+      <button class="tab" data-tab="status" role="tab"><span class="tab-ico">◷</span>Flight status</button>
+    </div>
+
+    <div class="panel active" data-panel="book">
+      <div class="radio-row">
+        <label><input type="radio" name="trip" checked> Return</label>
+        <label><input type="radio" name="trip"> One way</label>
+        <label><input type="radio" name="trip"> Multi-city</label>
+      </div>
+      <div class="fields">
+        <label class="field"><span>From</span><input value="Chicago (ORD)"></label>
+        <label class="field"><span>To</span><input placeholder="Destination"></label>
+        <label class="field"><span>Departure</span><input id="dep-date"></label>
+        <label class="field"><span>Passengers / Class</span><input value="1 Passenger, Economy"></label>
+        <button class="btn btn-primary" onclick="toast('This demo does not sell tickets. Try Manage / Check in with a demo booking reference.')">Search flights</button>
+      </div>
+    </div>
+
+    <div class="panel" data-panel="manage">
+      <p class="panel-lead">Retrieve your booking to see changes to your trip, pick another flight or request a refund.</p>
+      <form class="fields" id="manage-form">
+        <label class="field grow"><span>Booking reference</span><input id="booking-ref" placeholder="e.g. PNR0007" autocomplete="off" required></label>
+        <label class="field grow"><span>Last name</span><input placeholder="Not needed in the demo" disabled></label>
+        <button class="btn btn-primary" type="submit">Retrieve booking</button>
+      </form>
+      <p class="hint">Demo bookings are synthetic: <a href="#" onclick="openDemo();return false;">see the list</a>.</p>
+    </div>
+
+    <div class="panel" data-panel="status">
+      <form class="fields" onsubmit="event.preventDefault();toast('Flight NX100 Chicago → San Francisco, 08:00: cancelled. Affected passengers are being rebooked.')">
+        <label class="field grow"><span>Flight number</span><input value="NX100"></label>
+        <label class="field grow"><span>Date</span><input id="status-date"></label>
+        <button class="btn btn-primary" type="submit">Check status</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="wrap trip hidden" id="trip" aria-live="polite"></section>
+
+  <section class="wrap cards-section" id="updates">
+    <h2>Travel updates</h2>
+    <div class="grid3">
+      <article class="info-card"><span class="tag tag-warn">Disruption</span><h3>Winter weather in Chicago</h3><p>If your flight is cancelled, we rebook you automatically, including on partner airlines, at no extra cost.</p></article>
+      <article class="info-card"><span class="tag">Assistance</span><h3>Travelling with reduced mobility?</h3><p>Tell us once and every new itinerary keeps enough connection time for wheelchair assistance.</p></article>
+      <article class="info-card"><span class="tag">Self-service</span><h3>Change your flight in the chat</h3><p>Our assistant shows verified alternatives and switches your booking in seconds, day or night.</p></article>
+    </div>
+  </section>
+
+  <section class="wrap cards-section">
+    <h2>Where we fly</h2>
+    <div class="grid4">
+      <a class="dest d1"><span>San Francisco</span><small>from LKR 182,400*</small></a>
+      <a class="dest d2"><span>Denver</span><small>from LKR 164,900*</small></a>
+      <a class="dest d3"><span>Las Vegas</span><small>from LKR 171,200*</small></a>
+      <a class="dest d4"><span>Chicago</span><small>from LKR 158,300*</small></a>
+    </div>
+  </section>
+
+  <section class="wrap miles" id="miles">
+    <div>
+      <h2>Nexus Miles</h2>
+      <p>Earn on every flight with Nexus Air and our partners, Skyline Airways and Coral Air.</p>
+    </div>
+    <a class="btn btn-light" href="#" onclick="toast('Membership is not part of this demo.');return false;">Join for free</a>
+  </section>
+
+  <footer class="site-footer">
+    <div class="wrap footer-cols">
+      <div><strong>Nexus Air</strong><p>A fictional airline built to demonstrate FlightRescue Exchange, a federated multi-agent recovery system by Team Nexus, University of Moratuwa.</p></div>
+      <div><strong>Help</strong><a href="#" onclick="openChat();return false;">Chat with us</a><a href="#widget" data-tab="manage">Manage booking</a><a href="#widget" data-tab="status">Flight status</a></div>
+      <div><strong>Demo</strong><a href="#" onclick="openDemo();return false;">Demo controls</a><span class="muted" id="health-line">Checking services…</span></div>
+    </div>
+    <div class="wrap footer-base">*Illustrative fares. Simulation only: no real inventory, payments or personal data.</div>
+  </footer>
+
+  <!-- Chat -->
+  <button class="chat-launcher" id="chat-launcher" onclick="openChat()">
+    <span class="sparkle" aria-hidden="true">✦</span>
+    <span><strong>Need help?</strong><small>Let's chat</small></span>
+    <span aria-hidden="true">→</span>
+  </button>
+
+  <aside class="chat hidden" id="chat" aria-label="Nexus Air assistant">
+    <header class="chat-head">
+      <div class="chat-avatar" aria-hidden="true">✦</div>
+      <div class="chat-title"><strong>Nexus Air Assistant</strong><small><span class="dot"></span><span id="chat-mode">Online</span></small></div>
+      <button class="icon-btn" id="tts-btn" title="Read replies aloud" aria-pressed="false" onclick="toggleTts()">🔈</button>
+      <button class="icon-btn" title="Close" onclick="closeChat()">✕</button>
+    </header>
+    <div class="chat-body" id="chat-body"></div>
+    <form class="chat-input" id="chat-form">
+      <button type="button" class="icon-btn mic" id="mic-btn" title="Speak" aria-pressed="false">🎤</button>
+      <input id="chat-text" placeholder="Type your message…" autocomplete="off" maxlength="1000">
+      <button type="submit" class="send" aria-label="Send">➤</button>
+    </form>
+    <footer class="chat-foot">Powered by <img src="/static/assets/flightrescue-logo.png" alt="FlightRescue"></footer>
+  </aside>
+
+  <!-- Demo controls -->
+  <div class="modal hidden" id="demo">
+    <div class="modal-card">
+      <header><h3>Demo controls</h3><button class="icon-btn" onclick="closeDemo()">✕</button></header>
+      <p class="muted">Start a disruption on the FlightRescue exchange, then open any affected booking. The exchange dashboard shows the same run's negotiation live.</p>
+      <form class="demo-form" id="demo-form">
+        <label>Seed <input name="seed" type="number" value="42"></label>
+        <label>Passengers <input name="passengers" type="number" value="90" min="10" max="500"></label>
+        <label><input name="high_load" type="checkbox"> High load</label>
+        <label>Failed airline <select name="failed_airline"><option value="">none</option><option value="UA">Skyline (UA)</option><option value="WN">Coral (WN)</option></select></label>
+        <label>Seat-loss events <input name="seat_loss_events" type="number" value="0" min="0" max="4"></label>
+        <label><input name="second_disruption" type="checkbox"> Second cancellation</label>
+        <button class="btn btn-primary" type="submit">Start disruption</button>
+      </form>
+      <form class="demo-form" id="use-form">
+        <label class="grow">Or use an existing live run id <input name="run_id" placeholder="e.g. 1a2b3c4d"></label>
+        <button class="btn" type="submit">Use run</button>
+      </form>
+      <div id="demo-status" class="muted"></div>
+      <div class="table-wrap"><table id="demo-bookings"></table></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

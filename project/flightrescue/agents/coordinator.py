@@ -567,3 +567,168 @@ class RecoveryExchangeCoordinator(Agent):
         self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
         self.send(MessageType.HUMAN_DECISION, req.to_dict())
         return True, "plan modified and committed"
+
+    # ------------------------------------------------------------------ passenger self-service
+
+    PREFERENCE_FIELDS = ("deadline", "accessibility", "keep_together", "overnight_ok", "prefers_refund")
+
+    def _supersede_approval(self, pnr: str, reason: str) -> None:
+        """A pending controller request for this passenger no longer applies (they chose something else)."""
+        for req in self.approvals.list("pending"):
+            if req.pnr == pnr:
+                req.status = "rejected"
+                req.decided_by = "system"
+                req.note = reason
+                self.send(MessageType.HUMAN_DECISION, req.to_dict())
+
+    def _cancel_current(self, pnr: str) -> None:
+        hold_id = self._hold_by_pnr.pop(pnr, None)
+        if hold_id:
+            self.holds.cancel(hold_id)
+            self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "passenger changed plan"})
+
+    def update_preferences(self, pnr: str, changes: dict[str, Any]) -> dict:
+        """The passenger states (or corrects) their needs through self-service. Only the passenger agent keeps
+        them; the exchange only learns which offers the agent accepts."""
+        group = self.passengers[pnr].group
+        applied = {k: v for k, v in changes.items() if k in self.PREFERENCE_FIELDS}
+        for k, v in applied.items():
+            setattr(group, k, v)
+        self.send(MessageType.PASSENGER_REQUEST, {"pnr": pnr, "action": "preferences", "fields": sorted(applied)})
+        return {k: getattr(group, k) for k in self.PREFERENCE_FIELDS}
+
+    def passenger_options(self, pnr: str, limit: int = 3) -> list[dict]:
+        """Alternatives a passenger can switch to now, through the normal protocol.
+
+        The coordinator asks the airlines for fresh offers on the candidate flights, keeps the itineraries
+        whose every leg is offered with enough seats, lets the passenger agent filter and rank them by its
+        private preferences, and keeps only those the verifier accepts. The current plan is left out.
+        """
+        agent = self.passengers[pnr]
+        group = agent.group
+        current = self.assignments.get(pnr)
+        current_flights = current.itinerary.flight_ids if current and current.itinerary else None
+        self.send(MessageType.PASSENGER_REQUEST, {"pnr": pnr, "action": "options"})
+        graph = build_flight_graph(self.flights.values())
+        legs_list = [
+            legs
+            for legs in candidate_itineraries(graph, group.origin, group.dest, self._not_before, self.airport.connection_ok)
+            if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
+            and [f.flight_id for f in legs] != current_flights
+        ]
+        demand: dict[str, int] = defaultdict(int)
+        for legs in legs_list:
+            for f in legs:
+                demand[f.flight_id] += group.size
+        if not demand:
+            return []
+        self.send(MessageType.CALL_FOR_CAPACITY, {"round": 0, "groups": 1, "flights": len(demand), "self_service": pnr})
+        offers: dict[str, Offer] = {}
+        for airline in self.airlines.values():
+            owned = {fid: n for fid, n in demand.items() if airline.owns(fid)}
+            if owned:
+                for o in self._request_offers(airline, owned, 0):
+                    offers[o.flight_id] = o
+        self._quotes.update(offers)
+        its = [
+            Itinerary(
+                pnr=pnr,
+                flight_ids=[f.flight_id for f in legs],
+                arrival=legs[-1].arr,
+                carriers=[f.carrier for f in legs],
+                price=round(sum(offers[f.flight_id].transfer_price for f in legs), 2),
+            )
+            for legs in legs_list
+            if all(f.flight_id in offers and offers[f.flight_id].seats >= group.size for f in legs)
+            and all(self.holds.free_seats(f.flight_id) >= group.size for f in legs)
+        ]
+        if agent.active:
+            ranked = [it for it in its if agent.acceptable(it)[0]]
+            ranked.sort(key=agent.utility, reverse=True)
+        else:
+            ranked = sorted(its, key=lambda it: (it.arrival, len(it.flight_ids)))
+        committed = {p for p, a in self.assignments.items() if a.status == "rebooked" and p != pnr}
+        usable = [
+            it
+            for it in ranked
+            if not self.verifier.check_itinerary(group, it, self._carrier_of(pnr), self._not_before, committed)
+        ][:limit]
+        if usable:
+            self.send(
+                MessageType.PASSENGER_BID,
+                {"pnr": pnr, "size": group.size, "preferred": [it.flight_ids for it in usable], "self_service": True},
+                "coordinator",
+            )
+        return [it.to_dict() for it in usable]
+
+    def passenger_rebook(self, pnr: str, flight_ids: list[str], actor: str = "passenger") -> tuple[bool, str]:
+        """The passenger picks a new itinerary. It is held, checked by the verifier and committed like any other
+        plan; above the cost threshold it waits for the controller. The old plan is given back only once the
+        new one is secured. Returns (ok, status or reason)."""
+        group = self.passengers[pnr].group
+        legs = [self.flights.get(fid) for fid in flight_ids]
+        if not flight_ids or any(f is None for f in legs):
+            return False, "unknown flight in the new plan"
+        if any(fid not in self._quotes for fid in flight_ids):
+            return False, "no airline offer exists for one of those flights"
+        it = Itinerary(
+            pnr=pnr,
+            flight_ids=list(flight_ids),
+            arrival=legs[-1].arr,
+            carriers=[f.carrier for f in legs],
+            price=round(sum(self._quotes[fid].transfer_price for fid in flight_ids), 2),
+        )
+        self.send(MessageType.PASSENGER_REQUEST, {"pnr": pnr, "action": "choose", "flights": it.flight_ids, "by": actor})
+        needs_approval = it.price * group.size > self.protocol.human_approval_cost_threshold
+        ttl = APPROVAL_HOLD_TTL if needs_approval else self.protocol.hold_ttl_seconds
+        hold_id = self.holds.try_hold(pnr, [(fid, group.size) for fid in flight_ids], ttl)
+        if hold_id is None:
+            self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": "seat race: hold conflict"})
+            return False, "those seats are no longer available"
+        self.send(MessageType.SEAT_HOLD, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "ttl": ttl})
+        committed = {p for p, a in self.assignments.items() if a.status == "rebooked" and p != pnr}
+        violations = self.verifier.check_itinerary(group, it, self._carrier_of(pnr), self._not_before, committed)
+        self.send(
+            MessageType.CONSTRAINT_CHECK,
+            {"pnr": pnr, "ok": not violations, "violations": [v.__dict__ for v in violations], "by": actor},
+        )
+        if violations:
+            self.holds.release(hold_id)
+            self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "constraint violation"})
+            return False, "; ".join(f"{v.rule}: {v.detail}" for v in violations)
+        delay = max(0, it.arrival - group.scheduled_arrival)
+        old = self.assignments.get(pnr)
+        old_flights = old.itinerary.flight_ids if old and old.itinerary else []
+        if needs_approval:
+            self._supersede_approval(pnr, "superseded: passenger chose another plan")
+            self._cancel_current(pnr)
+            req = self.approvals.add(
+                pnr,
+                reason=f"passenger choice costs {it.price * group.size:.0f}, over the threshold",
+                options=[it.to_dict()],
+                hold_id=hold_id,
+                context={"size": group.size, "delay_minutes": delay, "by": actor},
+            )
+            self.assignments[pnr] = Assignment(pnr, "pending_approval", it, delay, note=req.approval_id)
+            self._hold_by_pnr[pnr] = hold_id
+            self.send(MessageType.ESCALATION, req.to_dict(), recipient="human")
+            return True, "pending_approval"
+        if not self.holds.commit(hold_id):
+            self.holds.release(hold_id)
+            return False, "hold expired before commit"
+        self._supersede_approval(pnr, "superseded: passenger chose another plan")
+        self._cancel_current(pnr)
+        self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay, note=f"chosen by {actor}")
+        self._hold_by_pnr[pnr] = hold_id
+        self.send(MessageType.PLAN_MODIFIED, {"pnr": pnr, "from": old_flights, "to": it.flight_ids, "by": actor})
+        self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        return True, "rebooked"
+
+    def passenger_refund(self, pnr: str, actor: str = "passenger") -> None:
+        """The passenger takes a refund instead: any held or booked seats go back to the airlines."""
+        self.send(MessageType.PASSENGER_REQUEST, {"pnr": pnr, "action": "refund", "by": actor})
+        self._supersede_approval(pnr, "superseded: passenger took a refund")
+        self._cancel_current(pnr)
+        self.passengers[pnr].group.prefers_refund = True
+        self.assignments[pnr] = Assignment(pnr, "refund", note=f"refund requested by {actor}")
+        self.send(MessageType.REJECT, {"pnr": pnr, "reason": "passenger chose refund"})

@@ -13,7 +13,7 @@ constraint verifier, and escalate costly or unclear cases to a human operations 
 
 ```
 project/
-├── main.py                 entry point (serve | simulate | benchmark)
+├── main.py                 entry point (serve | portal | simulate | benchmark)
 ├── requirements.txt        Python dependencies
 ├── flightrescue/           backend package
 │   ├── agents/             airline, passenger, airport agents and the coordinator
@@ -27,6 +27,7 @@ project/
 │   ├── verifier.py         constraint and safety verifier
 │   └── simulation.py       wires one run together
 ├── frontend/               JavaScript dashboard (React + Vite + Plotly.js)
+├── portal/                 Nexus Air passenger website + chatbot (separate service, calls the API)
 ├── data/                   raw public data (not committed)
 └── tests/                  pytest suite
 docs/
@@ -70,6 +71,24 @@ cd project/frontend && npm run dev
 cd project/frontend && npm run build
 cd .. && python main.py serve        # open http://127.0.0.1:8000
 ```
+
+**Passenger portal** (a fictional airline website with a rebooking chatbot, run as a separate service):
+
+```bash
+cd project && python main.py serve      # terminal 1: the exchange on :8000
+cd project && python main.py portal     # terminal 2: Nexus Air on http://127.0.0.1:8100
+```
+
+Open http://127.0.0.1:8100/?demo, start a disruption, then click any booking (or type its reference, e.g.
+PNR0007, under Manage / Check in or in the chat). The portal only calls the exchange's passenger API, so
+every change goes through fresh airline offers, the passenger agent, an atomic hold, the verifier and, above
+the cost threshold, the controller's approval queue on the dashboard.
+
+The chatbot uses a model through OpenRouter when `OPENROUTER_API_KEY` is set in `project/.env`
+(`PORTAL_LLM_MODEL`, default `anthropic/claude-haiku-5.5`). Without a key it runs in guided mode
+(keywords and buttons), so the demo works offline. Voice input and read-aloud use the browser's speech
+features (Chrome). Nexus Air, Skyline Airways and Coral Air are fictional names for the simulated
+carriers AA, UA and WN; each flight keeps its exchange reference in a tooltip.
 
 **Command line:**
 
