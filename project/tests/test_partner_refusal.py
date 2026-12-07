@@ -239,3 +239,38 @@ def test_refusal_study_summarises_each_variant(tmp_path):
     assert all(s["hard_constraint_violations"] == 0 for s in summary)
     assert save_refusal(rows, tmp_path / "r.json").exists()
     assert "UA_refuses" in table(summary)
+
+
+# ---------------------------------------------------------------- learning experiment
+
+
+def test_bandit_finds_the_best_policy():
+    import random
+
+    from flightrescue.evaluation.learn_policy import Bandit
+
+    b = Bandit(random.Random(0))
+    pay = {"accept": 10.0, "own_first": 5.0, "refuse": -3.0}
+    for t in range(60):
+        arm = b.choose(t, 60)
+        b.update(arm, pay[arm])
+    assert set(b.counts) == set(pay)  # every policy was tried
+    assert max(b.counts, key=b.counts.get) == "accept"
+
+
+def test_ledger_is_settled_between_disruptions():
+    from flightrescue.evaluation.learn_policy import net_ledger
+
+    assert net_ledger({"UA->AA": 40, "AA->UA": 15, "WN->UA": 3}) == {"UA->AA": 25, "WN->UA": 3}
+
+
+def test_learning_run_records_choices_and_rewards(tmp_path):
+    from flightrescue.evaluation.learn_policy import CARRIERS, learn, save
+
+    r = learn(episodes=3, with_ledger=True, passengers=30)
+    assert len(r["history"]) == 3
+    assert [h["policies"]["AA"] for h in r["history"]] == ["accept", "own_first", "refuse"]  # each tried once first
+    assert set(r["learned"]) == set(CARRIERS)
+    assert all(set(h["airlines"]) == set(CARRIERS) for h in r["history"])
+    paths = save({"with_ledger": r, "without_ledger": r}, tmp_path)
+    assert all(p.exists() for p in paths)

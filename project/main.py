@@ -153,6 +153,20 @@ def cmd_refusal(args: argparse.Namespace) -> None:
     print(f"full results: {path}")
 
 
+def cmd_learn_policy(args: argparse.Namespace) -> None:
+    """Gap 3: each airline learns its partner policy over repeated hub-wide disruptions (with and without ledger)."""
+    from flightrescue.evaluation.learn_policy import experiment, save
+
+    result = experiment(args.episodes, args.passengers, progress=(lambda m: print(m, flush=True)) if args.verbose else None)
+    for key in ("without_ledger", "with_ledger"):
+        r = result[key]
+        print(f"{key}: learned {r['learned']}, recovered {r['recovered_pct_second_half']}% (second half)")
+        for carrier, means in r["mean_reward_by_policy"].items():
+            print(f"  {carrier}: " + ", ".join(f"{a} {v:,.0f} ({r['times_chosen'][carrier][a]}x)" for a, v in means.items()))
+    for path in save(result):
+        print(path)
+
+
 def cmd_report(args: argparse.Namespace) -> None:
     from flightrescue.db import get_db
     from flightrescue.evaluation.plots import make_report
@@ -260,6 +274,12 @@ def main() -> None:
     rf = sub.add_parser("refusal", help="Gap 3 study: partner refusals with and without the reciprocity ledger")
     rf.add_argument("--seeds", type=int, default=5)
     rf.set_defaults(func=cmd_refusal)
+
+    lp = sub.add_parser("learn-policy", help="Gap 3: airlines learn whether to accept partner passengers (bandit)")
+    lp.add_argument("--episodes", type=int, default=40, help="hub-wide disruptions per condition")
+    lp.add_argument("--passengers", type=int, default=90, help="passengers per cancelled flight")
+    lp.add_argument("--verbose", action="store_true")
+    lp.set_defaults(func=cmd_learn_policy)
 
     b = sub.add_parser("benchmark", help="run the benchmark harness")
     b.add_argument("--seeds", type=int, default=30)
