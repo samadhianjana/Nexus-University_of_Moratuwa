@@ -113,6 +113,7 @@ STATUS_TEXT = {
     "pending_approval": "New flight held, awaiting a quick check by our operations team",
     "refund": "Refund requested",
     "stranded": "No suitable flight found yet",
+    "waitlisted": "On the waitlist: we will rebook you as soon as flights resume, or take a refund now",
 }
 
 

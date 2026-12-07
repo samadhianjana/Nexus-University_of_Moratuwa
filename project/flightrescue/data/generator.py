@@ -186,6 +186,70 @@ def add_hub_disruption(sc: Scenario, cancellations: int, n_passengers: int) -> S
     return sc
 
 
+DAY_MINUTES = 24 * 60
+NEXT_DAY_SUFFIX = "D2"
+
+
+def add_next_day_schedule(sc: Scenario, load: float = 0.8) -> Scenario:
+    """Open tomorrow's flights to the exchange, in place: every flight of today's schedule is copied with its
+    times shifted by one day and the id `f"{fid}D2"`. Same carrier, route and capacity; the seats already sold
+    on each copy are drawn at `load` from a separate random stream, so the base scenario stays exactly as
+    generated. Used only in weather mode (see simulation.RunOptions.weather_cancel_share)."""
+    rng = random.Random(sc.seed * 15485863 + 2)
+    for fid in sorted(sc.flights):
+        f = sc.flights[fid]
+        if f.dep >= DAY_MINUTES or fid.endswith(NEXT_DAY_SUFFIX):
+            continue  # already a next-day flight
+        copy = _flight(f"{fid}{NEXT_DAY_SUFFIX}", f.carrier, f.origin, f.dest, f.dep + DAY_MINUTES, f.arr - f.dep, f.capacity, load, rng)
+        sc.flights[copy.flight_id] = copy
+    sc.meta["next_day_schedule"] = True
+    return sc
+
+
+def add_weather_cancellations(
+    sc: Scenario, share: float, window: tuple[int, int], n_passengers: int, next_day_load: float = 0.8
+) -> Scenario:
+    """Unexpected weather at the origin hub, in place: tomorrow's flights are opened (add_next_day_schedule), then
+    `share` of today's departures from the hub in `window` (minutes) are cancelled, the disrupted flight among
+    them. Each cancelled nonstop to the destination is full and gets its own `n_passengers` passengers; cancelled
+    one-stop legs only remove capacity. The cancelled flights go to `sc.extra_disrupted`.
+
+    The choice uses a separate random stream, so the base scenario stays exactly as generated."""
+    if share <= 0:
+        return sc
+    add_next_day_schedule(sc, next_day_load)
+    rng = random.Random(sc.seed * 104723 + 11)
+    first = sc.flights[sc.disrupted_flight]
+    lo, hi = window
+    hit = sorted(
+        fid
+        for fid, f in sc.flights.items()
+        if f.origin == first.origin and lo <= f.dep <= hi and f.dep < DAY_MINUTES and not f.cancelled
+    )
+    total = len(hit) + (first.flight_id not in hit)
+    others = [fid for fid in hit if fid != first.flight_id and fid not in sc.extra_disrupted]
+    rng.shuffle(others)
+    n_cancel = max(0, min(len(others), round(min(1.0, share) * total) - 1 - len(sc.extra_disrupted)))
+    added = 0
+    for fid in sorted(others[:n_cancel]):
+        f = sc.flights[fid]
+        sc.extra_disrupted.append(fid)
+        if (f.origin, f.dest) == (first.origin, first.dest):
+            f.booked = f.capacity
+            groups = _make_groups(rng, n_passengers, f, prefix=f"W{fid}-")
+            sc.groups.update(groups)
+            added += sum(g.size for g in groups.values())
+    sc.meta["weather"] = {
+        "cancel_share": share,
+        "window": [lo, hi],
+        "hub": first.origin,
+        "departures_in_window": total,
+        "flights_cancelled": 1 + len(sc.extra_disrupted),
+        "passengers_added": added,
+    }
+    return sc
+
+
 def generate_scenario(
     seed: int = 42,
     n_passengers: int = 90,

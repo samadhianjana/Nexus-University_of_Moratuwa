@@ -30,6 +30,7 @@ const INITIAL = {
   demand_feedback: false,
   vouchers: true,
   group_splitting: true,
+  weather_pct: 0,
 };
 
 const orNull = (v) => (v === "" || v == null ? null : Number(v));
@@ -101,6 +102,7 @@ export default function ScenarioControls({ onStart, error }) {
         demand_feedback: form.demand_feedback,
         vouchers: form.vouchers,
         group_splitting: form.group_splitting,
+        weather_cancel_share: Number(form.weather_pct) / 100,
       });
     } finally {
       setBusy(false);
@@ -203,6 +205,18 @@ export default function ScenarioControls({ onStart, error }) {
           </div>
           <Field label="Seats sold meanwhile" hint="Share of each flight's capacity bought by other customers per minute (%)">
             <input type="number" min="0" max="5" step="0.1" value={form.market_sales_pct} onChange={set("market_sales_pct")} />
+          </Field>
+          <Field
+            label="Weather cancels"
+            hint="Share of today's hub departures cancelled by weather: tomorrow's flights open, unplaced groups are waitlisted, and recovery flights are added when it clears"
+          >
+            <select value={form.weather_pct} onChange={set("weather_pct")}>
+              {[0, 50, 90].map((n) => (
+                <option key={n} value={n}>
+                  {n ? `${n}%` : "None"}
+                </option>
+              ))}
+            </select>
           </Field>
           <div className="row2">
             <Field label="Failed airline">

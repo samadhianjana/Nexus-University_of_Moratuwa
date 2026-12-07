@@ -31,7 +31,7 @@ from ..agents.ablation import apply_ablations
 from ..baselines import airlines_alone, fifo, oracle, single_agent, stale_central
 from ..baselines.common import free_seats, sellable_seats, with_passenger_confirmation
 from ..config import HIGH_MARKET_SALES_PER_MINUTE, MARKET_SALES_PER_MINUTE, RUNS_DIR, ProtocolConfig
-from ..data.generator import apply_preferences, generate_scenario
+from ..data.generator import add_weather_cancellations, apply_preferences, generate_scenario
 from ..db import Database
 from ..simulation import RunOptions, Simulation
 from . import stats
@@ -138,6 +138,11 @@ def stress_scenarios(passengers: int = 90, high_load: bool = True, data_source: 
         ("airline_fails", {"options": {"failed_airline": "UA"}}),  # UA flies the route in both data sources
         ("prefs_strict", {"options": {"preferences": "strict"}}),
         ("prefs_flexible", {"options": {"preferences": "flexible"}}),
+        # unexpected weather cancels 90% of today's hub departures in the window (each extra cancelled nonstop
+        # carries 40 passengers); tomorrow's flights are open to every method, recovery flights only to the exchange.
+        # Note: the oracle minimises J(R), where a stranded passenger costs 1000 and a minute of delay 1, so it
+        # prefers stranding to a next-day trip (about 1500 min late): here it is not an upper bound on recovery.
+        ("weather_90", {"options": {"weather_cancel_share": 0.9}}),
     ]
     p = _prefix(data_source)
     return [Scenario(p + name, passengers, high_load, data_source=data_source, **kw) for name, kw in stress]
@@ -269,6 +274,14 @@ def run_central_method(method: str, seed: int, sc: Scenario) -> dict:
     scenario = apply_preferences(
         generate_scenario(seed, sc.passengers, sc.high_load, source=sc.data_source, hub_cancellations=sc.options.get("hub_cancellations", 1)), sc.options.get("preferences", "mixed")
     )
+    weather = RunOptions(**{k: v for k, v in sc.options.items() if k.startswith("weather_")})
+    if weather.weather_cancel_share > 0:
+        # The same weather as the federated run (same flights cancelled, same extra passengers, tomorrow's flights
+        # open). Central methods plan once, so they do not get the recovery flights added when the weather clears.
+        add_weather_cancellations(
+            scenario, weather.weather_cancel_share, tuple(weather.weather_window), weather.weather_passengers_per_flight
+        )
+        apply_preferences(scenario, sc.options.get("preferences", "mixed"))
     initial_free = {fid: f.seats_free for fid, f in scenario.flights.items()}
     assignments, planner = run_central(
         scenario, CENTRAL_METHODS[method], StressEvents.from_options(sc.options), respect_reserves=method not in FULL_INFORMATION

@@ -430,6 +430,8 @@ class Assistant:
             return f"{base} Seats are held on {it['summary']}, arriving {it['arrives']}, pending a quick check by our operations team."
         if v["status"] == "refund":
             return f"{base} A refund has been requested."
+        if v["status"] == "waitlisted":
+            return f"{base} You're on the waitlist: we'll rebook you as soon as flights resume, or you can take a refund now."
         return f"{base} We haven't found a suitable flight yet."
 
     @staticmethod

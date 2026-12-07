@@ -15,6 +15,7 @@ from ..models import Assignment, Flight, PassengerGroup
 from ..objective import class_fairness
 from ..routing import TRANSIT, route_profile
 
+DAY_MINUTES = 24 * 60  # times are minutes from midnight of the disrupted day: tomorrow starts at 1440
 LONG_DELAY_MINUTES = 180  # 3 h: the delay at which EU261 care and compensation questions start
 ASSISTED_MAX_LEGS = 2  # an assisted traveller may make at most one connection
 
@@ -55,12 +56,15 @@ def compute_metrics(
     messages: int,
     flights: dict[str, Flight] | None = None,
     min_connection: dict[str, int] | None = None,
+    recovery_flights: set[str] | None = None,
 ) -> dict:
     """Metrics for one finished plan.
 
     `flights` is optional; with it, assisted connections are also checked for their length (see
     `accessibility_breaches`), and tight connections are counted (see routing.py), using the hubs'
-    `min_connection` times (60 min where none is given).
+    `min_connection` times (60 min where none is given), and passengers whose new trip starts tomorrow are
+    counted (`passengers_next_day`).
+    `recovery_flights`: flights airlines added once the weather cleared (`passengers_recovery_flight`).
     """
     total_pax = sum(g.size for g in groups.values())
     by_status: dict[str, int] = {}
@@ -72,6 +76,9 @@ def compute_metrics(
     splits = 0
     direct = transit = tight = 0
     mct = (lambda airport: (min_connection or {}).get(airport, 60)) if flights is not None else None
+    next_day = 0
+    on_recovery = 0
+    recovery_flights = recovery_flights or set()
     for pnr, g in groups.items():
         a = assignments.get(pnr)
         status = a.status if a else "stranded"
@@ -94,6 +101,10 @@ def compute_metrics(
                     long_delays += n
                 if accessibility_breaches(g, it.flight_ids, flights):
                     accessibility += n
+                if recovery_flights.intersection(it.flight_ids):
+                    on_recovery += n
+                elif flights is not None and it.flight_ids and flights[it.flight_ids[0]].dep >= DAY_MINUTES:
+                    next_day += n
 
     recovered = by_status.get("rebooked", 0) + by_status.get("refund", 0)
     d = np.asarray(delays) if delays else np.zeros(1)
@@ -130,4 +141,9 @@ def compute_metrics(
         "accessibility_violations": accessibility,  # assisted passengers on an itinerary unsuitable for them
         "hard_constraint_violations": len(violations),
         "messages_exchanged": messages,
+        # No seat yet after mass cancellations (weather mode): waiting for new capacity; not recovered
+        "passengers_waitlisted": by_status.get("waitlisted", 0),
+        # Rebooked passengers whose new trip departs tomorrow (needs `flights`), and those on a recovery flight
+        "passengers_next_day": next_day,
+        "passengers_recovery_flight": on_recovery,
     }

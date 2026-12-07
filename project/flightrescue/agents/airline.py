@@ -92,6 +92,11 @@ class AirlineInventoryAgent(Agent):
     def owns(self, flight_id: str) -> bool:
         return flight_id in self._flights
 
+    def add_flight(self, f: Flight) -> None:
+        """A flight this airline adds during the recovery (e.g. a recovery flight once the weather clears)."""
+        if f.carrier == self.carrier:
+            self._flights[f.flight_id] = f
+
     def _param(self, key: str) -> float:
         return self._costs.get(key, DEFAULT_COMMERCIAL[key])
 

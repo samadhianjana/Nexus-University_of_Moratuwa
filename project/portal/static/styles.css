@@ -98,6 +98,7 @@ a { color: var(--sky); }
 .st-pending_approval { background: #fff4de; color: var(--warn); }
 .st-refund { background: #e8eefb; color: var(--navy-2); }
 .st-stranded, .st-waiting { background: #fdecec; color: var(--bad); }
+.st-waitlisted { background: #fff4de; color: var(--warn); }
 .itin { border: 1px solid var(--line); border-radius: 12px; margin: 18px 0; overflow: hidden; }
 .itin-title { background: #f4f7fc; padding: 10px 16px; font-weight: 600; color: var(--navy); display: flex; justify-content: space-between; }
 .leg { display: grid; grid-template-columns: 110px 1fr 110px; gap: 16px; align-items: center; padding: 16px; border-top: 1px solid var(--line); }

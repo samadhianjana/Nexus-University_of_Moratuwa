@@ -48,6 +48,17 @@ def cmd_portal(args: argparse.Namespace) -> None:
     )
 
 
+def clock_minutes(text: str) -> int:
+    """'22:00' -> 1320 minutes after midnight of the disrupted day (hours past 23 are the next day)."""
+    try:
+        h, m = (int(x) for x in text.split(":"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected HH:MM, got {text!r}") from None
+    if h < 0 or not 0 <= m < 60:
+        raise argparse.ArgumentTypeError(f"expected HH:MM, got {text!r}")
+    return h * 60 + m
+
+
 def cmd_simulate(args: argparse.Namespace) -> None:
     from flightrescue.config import ProtocolConfig
     from flightrescue.db import get_db
@@ -71,6 +82,10 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             failed_passenger_fraction=args.failed_passengers,
             hub_cancellations=args.hub_cancellations,
             outage_minutes=args.outage_minutes,
+            weather_cancel_share=args.weather,
+            weather_passengers_per_flight=args.weather_pax,
+            weather_clears_at=args.weather_clears,
+            recovery_flights_per_carrier=args.recovery_flights,
             protocol=ProtocolConfig(
                 message_loss_probability=args.message_loss,
                 message_delay_seconds=args.message_delay,
@@ -210,6 +225,10 @@ def main() -> None:
     r.add_argument("--no-splitting", action="store_true", help="never split a group")
     r.add_argument("--message-loss", type=float, default=0.0, help="probability a request to an agent is lost")
     r.add_argument("--message-delay", type=float, default=0.0, help="mean message latency in seconds")
+    r.add_argument("--weather", type=float, default=0.0, help="share of today's hub departures cancelled by weather (0 = off)")
+    r.add_argument("--weather-clears", type=clock_minutes, default="22:00", help="when the weather clears, HH:MM")
+    r.add_argument("--weather-pax", type=int, default=40, help="passengers on each extra flight cancelled by weather")
+    r.add_argument("--recovery-flights", type=int, default=1, help="recovery flights each carrier adds when the weather clears")
     r.set_defaults(func=cmd_simulate)
 
     b = sub.add_parser("benchmark", help="run the benchmark harness")

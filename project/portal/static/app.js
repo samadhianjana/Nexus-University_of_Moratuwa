@@ -54,6 +54,7 @@ const STATUS_LABEL = {
   pending_approval: "Awaiting approval",
   refund: "Refund requested",
   stranded: "Action needed",
+  waitlisted: "On the waitlist",
   waiting: "In progress",
 };
 

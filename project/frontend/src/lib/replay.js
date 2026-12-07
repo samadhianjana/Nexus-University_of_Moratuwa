@@ -38,6 +38,8 @@ const KIND_OF_TYPE = {
   DEMAND_REPORT: "call",
   OFFER_REJECTED: "reject",
   PASSENGER_REQUEST: "bid",
+  WAITLISTED: "reject",
+  CAPACITY_ADDED: "offer",
 };
 
 export const kindOf = (e) => KIND_OF_TYPE[e.type] || "call";
@@ -112,6 +114,7 @@ export function stepOf(e) {
     case "SEAT_LOSS":
     case "FLIGHT_DELAYED":
     case "PASSENGER_REQUEST":
+    case "CAPACITY_ADDED":
       return 1;
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? 1 : 3;
@@ -191,6 +194,7 @@ export function legsOf(e) {
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
     case "FLIGHT_DELAYED":
+    case "CAPACITY_ADDED":
       return [leg("ops", "hub")];
     case "PASSENGER_REQUEST":
       return [leg("pax", "hub")];
@@ -221,6 +225,8 @@ export function legsOf(e) {
       return [leg("hub", "verifier"), leg("verifier", "hub", { delay: 0.6, kind: p.ok ? "check" : "reject" })];
     case "COMMIT":
       return [...airlinesIn(flightsOf(p)).map((a) => leg("hub", a)), leg("hub", "pax")];
+    case "WAITLISTED":
+      return [leg("hub", "pax")];
     case "ESCALATION":
       return [leg("hub", "human")];
     case "PLAN_MODIFIED": // a passenger's own switch is booked by the exchange; a controller's change comes from them
@@ -270,7 +276,7 @@ export function cast(events) {
   return { airlines: [...airlines].sort(), pnrs: sorted, started };
 }
 
-const PAX_DONE = new Set(["committed", "escalated", "refund"]);
+const PAX_DONE = new Set(["committed", "escalated", "refund", "waitlisted"]);
 
 // The state of every agent after the first `upto` messages.
 export function stateAt(events, upto) {
@@ -280,6 +286,7 @@ export function stateAt(events, upto) {
     pax: new Map(), // pnr -> { status, size, flights, delay }
     airlines: new Map(), // code -> { offers, seatsOffered, seatsBooked, failed, flights: Map }
     seatLoss: [],
+    cancelled: [], // every DISRUPTION_NOTICE so far (a hub-wide or weather disruption cancels several flights)
     bumped: 0,
   };
   // Seats follow each hold by its id, so a switch, a refund or a booking kept during approval moves the right seats.
@@ -323,6 +330,7 @@ export function stateAt(events, upto) {
     switch (e.type) {
       case "DISRUPTION_NOTICE":
         s.disruption = p;
+        s.cancelled.push(p);
         break;
       case "CALL_FOR_CAPACITY":
         if (p.self_service) break; // one passenger looking at options in the portal: nobody else is affected
@@ -405,6 +413,13 @@ export function stateAt(events, upto) {
       case "HUMAN_DECISION":
         if (p.status === "rejected" && p.pnr && pax(p.pnr).status !== "committed") pax(p.pnr).status = "released";
         break;
+      case "WAITLISTED": {
+        const g = pax(p.pnr);
+        g.size = p.size ?? g.size;
+        g.status = "waitlisted";
+        g.flights = null;
+        break;
+      }
       case "AGENT_FAILURE":
         if (typeof p.agent === "string" && p.agent.startsWith("airline:")) airline(p.agent.slice(8)).failed = true;
         break;
@@ -443,6 +458,7 @@ export const PAX_STATUS = {
   released: { color: "#fb923c", label: "Hold released" },
   bumped: { color: "#f97316", label: "Lost booking" },
   stranded: { color: "#dc2626", label: "Stranded" },
+  waitlisted: { color: "#0891b2", label: "Waitlisted" },
 };
 
 const route = (fl) => (fl && fl.length ? fl.join(" → ") : "");
@@ -460,9 +476,9 @@ export function narrate(e) {
   const p = e.payload || {};
   switch (e.type) {
     case "RUN_STARTED":
-      return `Run started: ${p.passengers} passengers in ${p.groups} groups.`;
+      return `Run started: ${p.passengers_total ?? p.passengers} passengers in ${p.groups} groups.`;
     case "DISRUPTION_NOTICE":
-      return `${p.flight_id} ${String(p.route ?? "").replace("-", " → ")} is cancelled. The exchange starts recovery.`;
+      return `${p.flight_id} ${String(p.route ?? "").replace("-", " → ")} is cancelled${p.cause ? ` (${p.cause})` : ""}. The exchange starts recovery.`;
     case "CALL_FOR_CAPACITY":
       if (p.self_service) return `For ${p.self_service}, the exchange asks the airlines for fresh seats on ${p.flights} flights.`;
       return `Round ${p.round}: the exchange asks every airline for seats for ${p.groups} groups on ${p.flights} candidate flights.`;
@@ -525,8 +541,12 @@ export function narrate(e) {
       return `${agentName(p.agent)} is marked as failed: ${p.reason}.`;
     case "AGENT_RECOVERED":
       return `${agentName(p.agent)} is answering again.`;
+    case "CAPACITY_ADDED":
+      return `The weather has cleared: airlines add ${(p.flights || []).length} recovery flights (${(p.flights || []).map((f) => f.flight_id).join(", ")}); only the ${p.waitlisted_pnrs} waitlisted groups are replanned.`;
+    case "WAITLISTED":
+      return `${p.pnr} (${p.size} passengers) has no seat yet and is waitlisted for new capacity; a refund is still offered.`;
     case "RUN_FINISHED":
-      return `Recovery finished: ${p.recovered_pct}% of passengers recovered, ${p.passengers_stranded} stranded.`;
+      return `Recovery finished: ${p.recovered_pct}% of passengers recovered, ${p.passengers_stranded} stranded${p.passengers_waitlisted ? `, ${p.passengers_waitlisted} waitlisted` : ""}.`;
     default:
       return e.type;
   }
@@ -577,6 +597,7 @@ export function noteOf(e) {
   if (e.type === "DISRUPTION_NOTICE") return `${p.flight_id} cancelled`;
   if (e.type === "SEAT_LOSS") return `${p.flight_id} −${p.seats_lost} seats`;
   if (e.type === "FLIGHT_DELAYED") return `${p.flight_id} +${p.minutes} min: ${p.missed_connections} missed`;
+  if (e.type === "CAPACITY_ADDED") return `+${(p.flights || []).length} recovery flights`;
   if (e.type === "AGENT_FAILURE") return "exchange outage";
   if (e.type === "CALL_FOR_CAPACITY") return p.self_service ? `fresh seats for ${p.self_service}?` : `seats for ${p.groups} groups?`;
   if (e.type === "PASSENGER_REQUEST")

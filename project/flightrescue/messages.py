@@ -35,6 +35,8 @@ class MessageType(str, Enum):
     PASSENGER_REQUEST = "PASSENGER_REQUEST"  # a passenger acted through self-service (airline portal or chatbot)
     RUN_STARTED = "RUN_STARTED"
     RUN_FINISHED = "RUN_FINISHED"
+    WAITLISTED = "WAITLISTED"  # no seat fits yet: the group waits for new capacity instead of being stranded
+    CAPACITY_ADDED = "CAPACITY_ADDED"  # airlines added flights (e.g. recovery flights once the weather clears)
 
 
 class Message(BaseModel):

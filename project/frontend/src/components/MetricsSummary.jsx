@@ -6,7 +6,10 @@ const SEGMENTS = [
   ["passengers_refund", "Refund", "refund"],
   ["passengers_pending_approval", "Awaiting approval", "pending"],
   ["passengers_stranded", "Stranded", "stranded"],
+  ["passengers_waitlisted", "Waitlisted", "waitlisted"],
 ];
+// Waitlisted passengers exist only after mass cancellations (weather mode): hide the segment otherwise.
+const segmentsOf = (m) => SEGMENTS.filter(([k]) => k !== "passengers_waitlisted" || m[k]);
 
 const num = (v, d = 0) => (v == null || Number.isNaN(Number(v)) ? "–" : Number(v).toFixed(d));
 
@@ -53,12 +56,12 @@ export default function MetricsSummary({ run, runId, pending = 0, onReview }) {
             <small>%</small>
           </div>
           <div className="bar" aria-hidden="true">
-            {SEGMENTS.map(([k, , cls]) => (
+            {segmentsOf(m).map(([k, , cls]) => (
               <span key={k} className={cls} style={{ width: total ? `${(100 * (m[k] || 0)) / total}%` : 0 }} />
             ))}
           </div>
           <div className="legend">
-            {SEGMENTS.map(([k, label, cls]) => (
+            {segmentsOf(m).map(([k, label, cls]) => (
               <span key={k}>
                 <i className={cls} />
                 {label} {num(m[k])}

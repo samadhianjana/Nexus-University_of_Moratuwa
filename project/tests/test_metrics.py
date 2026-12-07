@@ -51,6 +51,30 @@ def test_a_group_with_no_assignment_counts_as_stranded():
     assert m["passengers_stranded"] == 3 and m["recovered_pct"] == 0.0
 
 
+def test_waitlisted_passengers_are_counted_but_not_recovered():
+    groups = {"A": group("A", 2), "W": group("W", 3), "S": group("S", 1)}
+    a = {"A": rebooked("A", 60), "W": Assignment("W", "waitlisted"), "S": Assignment("S", "stranded")}
+    m = compute_metrics(groups, a, [], 0)
+    assert (m["passengers_waitlisted"], m["passengers_stranded"], m["passengers_recovered"]) == (3, 1, 2)
+    assert m["class_stranded_gap"] == 0.0  # one class only
+    two = {**groups, "E": replace(group("E", 1), priority_class="elite")}
+    # waitlisted passengers count like stranded ones for fairness: 4 of 6 standard passengers have no seat yet
+    assert compute_metrics(two, {**a, "E": rebooked("E", 30)}, [], 0)["class_stranded_gap"] == round(4 / 6, 4)
+
+
+def test_next_day_and_recovery_flight_passengers_are_counted():
+    flights = {
+        "T": flight("T", 1260, 1530),  # departs 21:00 today, lands after midnight: still today's trip
+        "D": flight("D", 1440 + 540, 1440 + 810),  # tomorrow's flight
+        "R": flight("R", 1320, 1590),  # recovery flight after the weather cleared
+    }
+    groups = {"A": group("A", 2), "B": group("B", 3), "C": group("C", 1)}
+    a = {"A": rebooked_on("A", ["T"]), "B": rebooked_on("B", ["D"]), "C": rebooked_on("C", ["R"])}
+    m = compute_metrics(groups, a, [], 0, flights=flights, recovery_flights={"R"})
+    assert (m["passengers_next_day"], m["passengers_recovery_flight"]) == (3, 1)
+    assert compute_metrics(groups, a, [], 0)["passengers_next_day"] == 0  # needs the timetable
+
+
 def test_violations_are_counted_and_an_empty_run_does_not_divide_by_zero():
     m = compute_metrics({"A": group("A", 1)}, {"A": rebooked("A", 0)}, violations=["x", "y"], messages=0)
     assert m["hard_constraint_violations"] == 2 and m["recovered_pct"] == 100.0
@@ -114,7 +138,8 @@ def test_the_metric_keys_are_stable():
         "median_delay_minutes", "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections",
         "passengers_direct", "passengers_one_stop", "direct_share_pct", "passengers_tight_connection", "delay_gini",
         "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
-        "hard_constraint_violations", "messages_exchanged",
+        "hard_constraint_violations", "messages_exchanged", "passengers_waitlisted", "passengers_next_day",
+        "passengers_recovery_flight",
     }  # fmt: skip
 
 
