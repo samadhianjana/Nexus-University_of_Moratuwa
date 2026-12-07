@@ -129,6 +129,7 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--outage-minutes M` | The exchange is down for M minutes when the disruption hits; another party takes over after 2 minutes |
 | `--market-sales R` | Other customers buy a share R of each flight's capacity per minute during the negotiation (e.g. 0.002) |
 | `--matching greedy` | Match groups to seats in priority order instead of one CP-SAT assignment per round |
+| `--routing direct` | Offer direct flights only, instead of direct and one-stop transit flights |
 | `--no-reserve-release` / `--no-vouchers` / `--no-splitting` | Turn off reserve seats at a premium, overnight compensation, or group splitting |
 | `--demand-feedback` | Each airline gets a private per-flight demand report between rounds, instead of only a blanket "seats are scarce" from round 2 |
 

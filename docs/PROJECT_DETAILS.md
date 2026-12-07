@@ -29,12 +29,51 @@
 - Verifier rules: seats, connection times, interline permission, deadlines, airport curfews and extra
   connection time for passengers needing assistance.
 - Configurable seat-priority order and optional volume and price caps for "economy" interline partners.
+- Direct and transit alternatives (see "Direct and transit alternatives" below): the exchange offers both, at most
+  one stop, and every itinerary is labelled direct or transit with its stop and connection time.
 - Dashboard: live event stream, objective weight presets, human approval queue, benchmark page.
 - Passenger portal (`project/portal`): a fictional airline website, Nexus Air, run as a separate service. Passengers
   retrieve their booking, see verified alternatives, switch flights or request a refund, by buttons or through a
   chatbot with optional voice. It calls only the exchange's passenger API (below); changes go through fresh
   airline offers, the passenger agent's own filter, an atomic hold, the verifier and, above the cost threshold,
   the controller. Bookings and refunds need the passenger's confirmation.
+
+## Direct and transit alternatives
+
+The alternatives the exchange suggests are **both direct flights and transit flights**, defined as follows
+(`flightrescue/routing.py`):
+
+- **Direct:** one flight from the passenger's origin to their destination.
+- **Transit:** two flights with one change of plane at a hub. Never more than one stop.
+- **Connections:** every change of plane must meet the hub's minimum connection time. The airport agent drops
+  shorter ones while itineraries are built, and the verifier re-checks them before booking. Passengers who need
+  assistance also need at least 90 minutes to connect. A connection within 30 minutes of the minimum is marked
+  **tight**: it is legal, but a late first flight could break it.
+- **Ranking:** direct and transit options compete in the same ranking. Each connection costs the passenger agent
+  utility (more for assisted and elite travellers), and J(R) charges a connection-risk term. So a direct flight
+  wins unless a connection arrives clearly sooner or no direct seat is left.
+- **Passenger's choice:** a passenger can ask for direct flights only, through the portal or the chatbot
+  (`direct_only`). Their agent then refuses every transit option.
+- **Network policy:** `ProtocolConfig.routing` is `"both"` (the default) or `"direct"`. The same setting is
+  available as `--routing` on the CLI, `routing` in `POST /api/runs` and "Alternatives offered" on the dashboard.
+- **Shown everywhere:** each itinerary in the API carries a `route` field: type, stops, airports, connection
+  minutes and whether it is tight. The portal shows "Direct" or "1 stop in Denver · 1 h 20 min to change
+  planes". Run metrics count `passengers_direct`, `passengers_transit` and `passengers_tight_connection`.
+
+**Why both.** On 10 seeds per scenario, the same seeds for both policies:
+
+| Scenario | Recovered (both → direct only) | Mean delay, min (both → direct only) | Transit share with both |
+|---|---|---|---|
+| 90 passengers, high load | 99.6% → 99.6% | 285 → 414 | 36% |
+| 250 passengers, high load | 75.4% → 43.9% | 443 → 442 | 46% |
+| 2 cancellations | 97.8% → 92.0% | 315 → 448 | 42% |
+| 3 airlines hit at once | 95.2% → 50.6% | 411 → 444 | 50% |
+| 30% seat loss | 99.6% → 93.6% | 289 → 430 | 42% |
+| An airline fails | 95.9% → 56.7% | 433 → 446 | 45% |
+
+Direct flights alone run out quickly: recovery falls by up to 45 percentage points, and even when everyone fits they
+add about two hours of delay, because a one-stop itinerary often arrives sooner than the next free direct flight.
+About one transit passenger in five had a tight connection. Rule violations were 0 under both policies.
 
 ## Agents
 
@@ -165,7 +204,7 @@ after building a `Simulation` and before `run()`:
   federated system carries `rule_violations`, the delivered plans that break a hard rule when re-checked after the
   run (0 with the verifier on).
 
-Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `reserve_release`, `demand_feedback`,
+Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `routing` ("both" or "direct"), `reserve_release`, `demand_feedback`,
 `vouchers`, `group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
 
 ## Comparison systems and evaluation
