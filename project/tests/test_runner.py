@@ -179,3 +179,13 @@ def test_scale_scenarios_are_optional_and_the_oracle_reports_its_status():
     assert not names & {s.name for s in scenario_matrix()}
     assert names <= {s.name for s in scenario_matrix(scale=True)}
     assert run_method("oracle", 0, Scenario("small", 30, False))["solver_status"] == "OPTIMAL"
+
+
+def test_weather_scenario_gives_the_baselines_the_same_weather():
+    sc = runner.Scenario("w", 30, True, options={"weather_cancel_share": 0.9, "weather_passengers_per_flight": 10})
+    fr, fifo = runner.run_method("flightrescue", 0, sc), runner.run_method("fifo", 0, sc)
+    assert fr["passengers_total"] == fifo["passengers_total"] > 30  # the extra cancelled flights' passengers too
+    assert fifo["passengers_next_day"] > 0  # tomorrow's flights are open to the central planner as well
+    assert fifo["passengers_recovery_flight"] == 0  # recovery flights are added during the federated run only
+    assert fr["hard_constraint_violations"] == fifo["hard_constraint_violations"] == 0
+    assert "weather_90" in {s.name for s in runner.stress_scenarios()}
