@@ -44,7 +44,9 @@ The alternatives the exchange suggests are **both direct flights and transit fli
 (`flightrescue/routing.py`):
 
 - **Direct:** one flight from the passenger's origin to their destination.
-- **Transit:** two flights with one change of plane at a hub. Never more than one stop.
+- **Transit:** two flights with one change of plane at a hub. Never more than one stop: this is a system rule
+  (`routing.MAX_CONNECTIONS`). The flight graph never builds two-stop routes, the verifier rejects any plan with
+  more than one change of plane (`max_connections` violation), and the comparison baselines follow the same rule.
 - **Connections:** every change of plane must meet the hub's minimum connection time. The airport agent drops
   shorter ones while itineraries are built, and the verifier re-checks them before booking. Passengers who need
   assistance also need at least 90 minutes to connect. A connection within 30 minutes of the minimum is marked
@@ -73,17 +75,32 @@ The alternatives the exchange suggests are **both direct flights and transit fli
   80% with three airlines hit, and 40% with 250 passengers, where seats are scarce. Rule violations were 0. Safe
   connections barely change this, because a 60-minute delay is larger than the 30-minute "tight" margin. This event
   is not in the baseline benchmark, because the central planners do not model it.
-- **Passenger's choice:** a passenger can ask for direct flights only, through the portal or the chatbot
-  (`direct_only`). Their agent then refuses every transit option.
-- **Network policy:** `ProtocolConfig.routing` is `"both"` (the default) or `"direct"`. The same setting is
-  available as `--routing` on the CLI, `routing` in `POST /api/runs` and "Alternatives offered" on the dashboard.
-- **Shown everywhere:** each itinerary in the API carries a `route` field: type, stops, airports, connection
-  minutes and whether it is tight. The portal shows "Direct" or "1 stop in Denver · 1 h 20 min to change
-  planes". Run metrics count `passengers_direct`, `passengers_transit` and `passengers_tight_connection`.
+- **Passenger's choice:** a group can ask for direct flights only (`PassengerGroup.max_connections = 0`; the
+  default 1 allows one stop), through the portal, the chatbot ("I only want direct flights") or
+  `POST /api/runs/{id}/passengers/{pnr}/preferences {"max_connections": 0}`. Its passenger agent then refuses every
+  transit option ("direct flights only"). This is a preference, not a verifier rule. Assisted travellers keep their
+  own rules: at most one connection and 90 minutes to connect.
+- **Generated passengers:** the `direct_pref` preference profile makes 20% of groups, plus every group whose delay
+  cost is in the top quartile (business travellers), ask for direct flights only. It uses its own random stream, so
+  everything else stays as generated. In the `strict` profile every group has a deadline and wants direct flights
+  only. The default `mixed` profile is unchanged.
+- **Network setting:** `ProtocolConfig.max_connections` is 1 (the default: direct and one-stop) or 0 (direct
+  flights only). The same setting is available as `--max-connections` on the CLI, `max_connections` in
+  `POST /api/runs` and "Alternatives offered" on the dashboard.
+- **Shown everywhere:** every `PROVISIONAL_MATCH` and `COMMIT` message carries `route`: "direct" or
+  "1 stop via DEN", so the event log and the replay say which kind each booking is. Each itinerary in the API
+  carries a `route` field: type, stops, airports, connection minutes and whether it is tight. The portal shows
+  "Direct" or "1 stop via Denver · 1 h 20 min to change planes". Run metrics count `passengers_direct`,
+  `passengers_one_stop`, `direct_share_pct` (direct as a share of rebooked passengers) and
+  `passengers_tight_connection`.
+
+With the default settings, seed 42 gives the same recovery as before this work (67.78% base, 91.11% high load).
+Seed 42 rebooks 53 direct and 6 one-stop passengers (90% direct) in the base case, and 69 direct and 11 one-stop
+(86% direct) under high load.
 
 **Why both.** On 10 seeds per scenario, the same seeds for both policies:
 
-| Scenario | Recovered (both → direct only) | Mean delay, min (both → direct only) | Transit share with both |
+| Scenario | Recovered (`max_connections` 1 → 0) | Mean delay, min (1 → 0) | Transit share with 1 |
 |---|---|---|---|
 | 90 passengers, high load | 99.6% → 99.6% | 285 → 414 | 36% |
 | 250 passengers, high load | 75.4% → 43.9% | 443 → 442 | 46% |
@@ -225,7 +242,7 @@ after building a `Simulation` and before `run()`:
   federated system carries `rule_violations`, the delivered plans that break a hard rule when re-checked after the
   run (0 with the verifier on).
 
-Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `routing` ("both" or "direct"), `safe_connections`, `max_layover_minutes`, `reserve_release`, `demand_feedback`,
+Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `max_connections` (1 or 0), `safe_connections`, `max_layover_minutes`, `reserve_release`, `demand_feedback`,
 `vouchers`, `group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
 
 ## Comparison systems and evaluation
@@ -252,7 +269,8 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
 - Size: 30, 90, 250 and 500 passengers, normal and high load.
 - Stress, at 90 passengers and high load (with spare seats everywhere every method recovers everyone and the
   stress shows nothing): 2 and 4 cancellations; seat loss of 5%, 15% and 30%; 20% and 50% lost messages; 3 s message
-  delay; a failed airline; strict and flexible passengers; a hub-wide disruption of 3 carriers (`hub_3`, 270
+  delay; a failed airline; strict and flexible passengers (strict passengers now also want direct flights only; the
+  stored `prefs_strict` results predate that); a hub-wide disruption of 3 carriers (`hub_3`, 270
   passengers); market sales during the negotiation (`market_sales`, `market_sales_high`); a 30-minute outage
   (`outage_30`, `outage_30_high`).
 - Scale (`--scale`, not in the default matrix): 1000 passengers at normal and high load, and a hub-wide disruption

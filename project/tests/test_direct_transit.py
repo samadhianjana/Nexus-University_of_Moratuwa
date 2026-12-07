@@ -124,6 +124,27 @@ def test_passenger_who_wants_direct_refuses_a_connection():
     assert agent.acceptable(Itinerary("P1", ["AA301", "AA302"], 920))[0]
 
 
+def test_direct_is_preferred_unless_a_connection_is_clearly_sooner():
+    from flightrescue.agents.passenger import CONNECTION_PENALTY, PassengerCoalitionAgent
+    from flightrescue.bus import EventBus
+    from flightrescue.config import ObjectiveWeights
+    from flightrescue.models import Itinerary, PassengerGroup
+    from flightrescue.objective import itinerary_cost
+
+    g = PassengerGroup("P1", 1, "ORD", "SFO", "AA100", 750, delay_cost_per_min=1.0)
+    agent = PassengerCoalitionAgent(g, EventBus("t"))
+    direct = Itinerary("P1", ["AA200"], 870)
+
+    def one_stop(arrival):
+        return Itinerary("P1", ["AA301", "AA302"], arrival)
+
+    assert agent.utility(direct) > agent.utility(one_stop(870))  # same arrival: direct
+    assert agent.utility(direct) > agent.utility(one_stop(870 - int(CONNECTION_PENALTY) + 5))  # a little sooner: direct
+    assert agent.utility(one_stop(870 - 90)) > agent.utility(direct)  # clearly sooner: the connection
+    w = ObjectiveWeights()
+    assert itinerary_cost(g, direct, w) < itinerary_cost(g, one_stop(870), w)  # J(R) agrees
+
+
 def test_groups_that_want_direct_flights_never_get_a_connection():
     from flightrescue.simulation import RunOptions, Simulation
 
