@@ -150,6 +150,8 @@ def test_weather_mode_switches_to_triage_matching(weather_run):
     assert weather_run.opts.protocol.matching == "greedy"
     started = next(e for e in weather_run.bus.events_since(0) if e.type == MessageType.RUN_STARTED)
     assert started.payload["weather"]["matching"] == "greedy"
+    # the dashboard sizes its cabin from this: everyone to recover, not only the passengers asked for
+    assert started.payload["passengers_total"] == weather_run.metrics["passengers_total"] > started.payload["passengers"]
     assert ProtocolConfig().matching == "optimal"  # the shared default is not touched
 
 

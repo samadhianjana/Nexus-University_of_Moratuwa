@@ -320,6 +320,8 @@ class Simulation:
     def _run(self) -> dict:
         sc = self.scenario
         payload = {"seed": sc.seed, "passengers": self.opts.passengers, "groups": len(sc.groups), "simulated": True}
+        # Everyone to recover, including the passengers of extra flights cancelled at the hub or by weather
+        payload["passengers_total"] = sum(g.size for g in sc.groups.values())
         if self.weather:
             payload["weather"] = {
                 **sc.meta["weather"],
