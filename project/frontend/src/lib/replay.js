@@ -447,6 +447,8 @@ export const PAX_STATUS = {
 
 const route = (fl) => (fl && fl.length ? fl.join(" → ") : "");
 const stops = (fl) => (!fl || !fl.length ? "" : fl.length === 1 ? " (direct)" : ` (${fl.length - 1} stop${fl.length > 2 ? "s" : ""}, change of plane)`);
+// the exchange labels each match and booking itself ("direct" or "1 stop via DEN"); older traces lack the label
+const routeNote = (p) => (p.route ? ` (${p.route})` : stops(flightsOf(p)));
 const money = (v) => (v == null ? "" : `$${Math.round(v).toLocaleString()}`);
 export const mins = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`);
 export const clock = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
@@ -491,7 +493,7 @@ export function narrate(e) {
         ? `${p.pnr} declines every offer: ${p.reason}${alsoWanted(p)}.`
         : `${p.pnr} cannot have ${route(flightsOf(p)) || "that plan"}: ${p.reason}.`;
     case "PROVISIONAL_MATCH":
-      return `${p.pnr} is matched to ${route(flightsOf(p))}${stops(flightsOf(p))} at ${money(p.price)} a seat.`;
+      return `${p.pnr} is matched to ${route(flightsOf(p))}${routeNote(p)} at ${money(p.price)} a seat.`;
     case "SEAT_HOLD":
       return `Seats on ${route(flightsOf(p))} are held for ${p.pnr} for ${p.ttl} s while the plan is checked.`;
     case "CONSTRAINT_CHECK":
@@ -500,8 +502,8 @@ export function narrate(e) {
         : `The verifier blocks ${p.pnr}'s itinerary: ${(p.violations || []).map((v) => v.rule).join(", ")}.`;
     case "COMMIT":
       return p.approved_by
-        ? `${p.pnr} is rebooked after approval by ${p.approved_by}.`
-        : `${p.pnr} is rebooked on ${route(flightsOf(p))}${stops(flightsOf(p))}${p.delay ? `, arriving ${mins(p.delay)} late` : ""}.`;
+        ? `${p.pnr} is rebooked after approval by ${p.approved_by}${p.route ? ` (${p.route})` : ""}.`
+        : `${p.pnr} is rebooked on ${route(flightsOf(p))}${routeNote(p)}${p.delay ? `, arriving ${mins(p.delay)} late` : ""}.`;
     case "RELEASE":
       return `The hold for ${p.pnr} is released: ${p.reason}.`;
     case "ESCALATION":

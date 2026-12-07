@@ -2,8 +2,8 @@
 direct flights only (docs/PROJECT_DETAILS.md, "Direct and transit alternatives")."""
 
 from flightrescue.models import Flight
-from flightrescue.routing import DIRECT, TRANSIT, route_profile
-from portal.brand import route_text
+from flightrescue.routing import DIRECT, TRANSIT, route_label, route_profile
+from portal.brand import itinerary_view, route_text
 
 FLIGHTS = {
     "AA200": Flight("AA200", "AA", "ORD", "SFO", 600, 870, 180, 100),
@@ -22,8 +22,24 @@ def test_transit_flight_names_the_stop_and_connection():
     r = route_profile(["AA301", "AA302"], FLIGHTS, lambda a: 60)
     assert r["type"] == TRANSIT and r["via"] == ["DEN"] and r["connection_minutes"] == [80]
     assert r["tight_connection"]  # 80 min is within 30 min of the 60 min minimum
-    assert route_text(r, 1) == "1 stop in Denver · 1 h 20 min to change planes (tight connection)"
+    assert route_text(r, 1) == "1 stop via Denver · 1 h 20 min to change planes (tight connection)"
+    assert route_label(["AA301", "AA302"], FLIGHTS) == "1 stop via DEN" and route_label(["AA200"], FLIGHTS) == "direct"
+    view = itinerary_view({"legs": [], "flight_ids": ["AA301", "AA302"], "arrival_time": "15:20", "connections": 1, "route": r})
+    assert view["route"] == "1 stop via Denver" and not view["direct"]
     assert not route_profile(["AA301", "AA302"], FLIGHTS, lambda a: 45)["tight_connection"]
+
+
+def test_match_and_commit_messages_say_direct_or_one_stop():
+    from flightrescue.messages import MessageType
+    from flightrescue.simulation import RunOptions, Simulation
+
+    sim = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
+    sim.run()
+    labelled = [m for m in sim.bus.events_since(0) if m.type in (MessageType.PROVISIONAL_MATCH, MessageType.COMMIT) and "flights" in m.payload]
+    assert labelled
+    for m in labelled:
+        assert m.payload["route"] == route_label(m.payload["flights"], sim.scenario.flights)
+    assert {m.payload["route"].split(" via ")[0] for m in labelled} == {"direct", "1 stop"}
 
 
 def test_options_from_the_api_say_direct_or_transit():
@@ -211,7 +227,7 @@ def test_long_wait_is_labelled():
     flights = {**FLIGHTS, "AA303": Flight("AA303", "AA", "DEN", "SFO", 960, 1110, 160, 100)}  # 270 min after AA301
     r = route_profile(["AA301", "AA303"], flights, lambda a: 45)
     assert r["long_wait"] and not r["tight_connection"]
-    assert route_text(r, 1) == "1 stop in Denver · 4 h 30 min to change planes (long wait)"
+    assert route_text(r, 1) == "1 stop via Denver · 4 h 30 min to change planes (long wait)"
 
 
 def test_late_first_leg_replans_only_broken_connections():

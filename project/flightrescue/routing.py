@@ -36,6 +36,14 @@ def max_legs(max_connections: int) -> int:
     return max_connections + 1
 
 
+def route_label(flight_ids: list[str], flights: dict[str, Flight]) -> str:
+    """"direct" or "1 stop via DEN": how PROVISIONAL_MATCH and COMMIT messages describe a plan."""
+    if len(flight_ids) <= 1:
+        return DIRECT
+    stops = [flights[f].dest if f in flights else "?" for f in flight_ids[:-1]]
+    return f"{len(stops)} stop via " + ", ".join(stops)
+
+
 def route_profile(
     flight_ids: list[str], flights: dict[str, Flight], mct: Callable[[str], int] | None = None
 ) -> dict:

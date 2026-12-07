@@ -35,7 +35,9 @@ function summary(e) {
   if (p.agent) return `${p.agent} round ${p.round ?? "?"}${p.attempt ? ` attempt ${p.attempt}` : ""}${p.reason ? ` (${p.reason})` : ""}`;
   if (p.seats_lost != null) return `${p.flight_id} lost ${p.seats_lost} seats, ${p.affected_pnrs} groups replanned`;
   if (p.from && p.to) return `${p.pnr}: ${p.from.join(" → ")} changed to ${p.to.join(" → ")} by ${p.by}`;
-  if (Array.isArray(p.flights)) return `${p.pnr ?? ""} ${p.flights.join(" → ")}${p.reason ? ` (${p.reason})` : ""}`;
+  if (Array.isArray(p.flights))
+    return `${p.pnr ?? ""} ${p.flights.join(" → ")}${p.route ? `, ${p.route}` : ""}${p.reason ? ` (${p.reason})` : ""}`;
+  if (e.type === "COMMIT" && p.approved_by) return `${p.pnr} approved by ${p.approved_by}${p.route ? `, ${p.route}` : ""}`;
   if (p.voucher != null) return `${p.pnr} asks ${p.voucher} to accept an overnight flight`;
   if (p.flight_id) return `${p.flight_id} ${p.route ?? ""} ${p.seats != null ? `${p.seats} seats @ ${p.transfer_price}` : ""}`;
   if (p.pnr) return `${p.pnr}${p.reason ? `: ${p.reason}` : ""}`;

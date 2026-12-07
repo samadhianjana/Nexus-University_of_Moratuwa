@@ -16,7 +16,7 @@ from ortools.sat.python import cp_model
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
 from ..graph import build_flight_graph, candidate_itineraries
-from ..routing import TIGHT_MARGIN_MINUTES, max_legs
+from ..routing import TIGHT_MARGIN_MINUTES, max_legs, route_label
 from ..holds import HoldStore
 from ..human import ApprovalQueue
 from ..messages import MessageType
@@ -513,7 +513,10 @@ class RecoveryExchangeCoordinator(Agent):
             if blocked:
                 self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": blocked})
                 continue
-            self.send(MessageType.PROVISIONAL_MATCH, {"pnr": pnr, "flights": it.flight_ids, "price": it.price})
+            self.send(
+                MessageType.PROVISIONAL_MATCH,
+                {"pnr": pnr, "flights": it.flight_ids, "price": it.price, "route": route_label(it.flight_ids, self.flights)},
+            )
             needs_approval = it.price * group.size > self.protocol.human_approval_cost_threshold
             ttl = APPROVAL_HOLD_TTL if needs_approval else self.protocol.hold_ttl_seconds
             hold_id = self.holds.try_hold(pnr, [(fid, group.size) for fid in it.flight_ids], ttl)
@@ -551,7 +554,10 @@ class RecoveryExchangeCoordinator(Agent):
                 self._use_offer(it, group.size)
                 self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay)
                 self._hold_by_pnr[pnr] = hold_id
-                self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+                self.send(
+                    MessageType.COMMIT,
+                    {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+                )
                 return True
             self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "hold expired before commit"})
         if self.protocol.group_splitting and group.size > 1:
@@ -620,7 +626,8 @@ class RecoveryExchangeCoordinator(Agent):
         a = self.assignments.get(req.pnr)
         if approve and req.hold_id and self.holds.commit(req.hold_id):
             a.status = "rebooked"
-            self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": req.hold_id, "approved_by": controller})
+            routes = [route_label(it.flight_ids, self.flights) for it, _ in a.pieces(self.passengers[req.pnr].group.size)]
+            self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": req.hold_id, "approved_by": controller, "route": "; ".join(routes)})
             self._drop_kept(req.pnr, "replaced by the approved plan")
         else:
             if req.hold_id:
@@ -711,7 +718,10 @@ class RecoveryExchangeCoordinator(Agent):
         self._hold_by_pnr[req.pnr] = hold_id
         self._drop_kept(req.pnr, "replaced by the controller's plan")
         self.send(MessageType.PLAN_MODIFIED, {"pnr": req.pnr, "from": old_flights, "to": it.flight_ids, "by": controller})
-        self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        self.send(
+            MessageType.COMMIT,
+            {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+        )
         self.send(MessageType.HUMAN_DECISION, req.to_dict())
         return True, "plan modified and committed"
 
@@ -889,7 +899,10 @@ class RecoveryExchangeCoordinator(Agent):
         self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay, note=f"chosen by {actor}")
         self._hold_by_pnr[pnr] = hold_id
         self.send(MessageType.PLAN_MODIFIED, {"pnr": pnr, "from": old_flights, "to": it.flight_ids, "by": actor})
-        self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        self.send(
+            MessageType.COMMIT,
+            {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+        )
         return True, "rebooked"
 
     def passenger_refund(self, pnr: str, actor: str = "passenger") -> None:
