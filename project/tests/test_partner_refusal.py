@@ -75,9 +75,8 @@ def test_own_first_protects_own_passengers_and_needs_the_premium():
 def test_reciprocity_overrides_refusal():
     ua, bus, _ = _ua("refuse")
     offers = ua.respond_to_call({"UA1": 10, "UA2": 6}, own_demand={"UA1": 0, "UA2": 0}, ledger={"AA": 7})
-    assert offers
-    for o in offers:
-        assert o.partner_seats == min(o.seats, 7)
+    assert offers and all(o.partner_seats == o.seats for o in offers)  # only seats partners may use are revealed
+    assert sum(o.partner_seats for o in offers) == 7  # exactly the seats owed, across the call
     # owing less than the request still withholds the rest, and says so
     assert any(m.payload["flight_id"] == "UA1" for m in _refusals(bus))
 
@@ -167,3 +166,40 @@ def test_groups_stranded_by_a_refusal_are_labelled():
     sim = _sim(seed=42, high_load=True, cancellations=2, airline_policies={"UA": "refuse"})
     stranded = [a for a in sim.coordinator.assignments.values() if a.status == "stranded"]
     assert stranded and all(a.note == "partner refused: UA" for a in stranded)
+
+
+# ---------------------------------------------------------------- reciprocity ledger
+
+
+def test_ledger_makes_a_refusing_airline_repay_its_debt():
+    sim = _sim(seed=3, airline_policies={"UA": "refuse"}, interline_ledger={"UA->AA": 40})
+    assert 0 < _partner_pax(sim, "UA")
+    c = sim.coordinator
+    booked = sum(
+        sim.scenario.groups[p].size
+        for p, a in c.assignments.items()
+        if a.status == "rebooked" and a.itinerary and "UA" in a.itinerary.carriers and c._carrier_of(p) == "AA"
+    )
+    assert c.ledger()["AA->UA"] == booked  # this run's partner seats are added to the ledger
+    assert c.debts("UA", {"UA->AA": 40, "AA->UA": 15}) == {"AA": 25}  # net of what AA's passengers took back
+    assert c.debts("AA", {"UA->AA": 40, "AA->UA": 15}) == {}
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
+def test_exchange_refuses_offers_that_break_reciprocity():
+    from flightrescue.models import Offer
+
+    sim = Simulation(RunOptions(seed=3, write_trace=False, interline_ledger={"UA->AA": 10}))
+    c, ua = sim.coordinator, sim.airlines["UA"]
+    fid = next(f for f, fl in sim.scenario.flights.items() if fl.carrier == "UA" and not fl.cancelled)
+    stingy = Offer("OF1", "UA", fid, 8, 250.0, 45.0, partner_seats=2)
+    assert c._check_reciprocity(ua, [stingy], {"AA": 10}) == []
+    assert c.offers_breaking_reciprocity == 1
+    fair = Offer("OF2", "UA", fid, 8, 250.0, 45.0, partner_seats=8)
+    assert c._check_reciprocity(ua, [fair], {"AA": 10}) == [fair]
+    assert c._check_reciprocity(ua, [stingy], {}) == [stingy]  # owing nothing, refusing is the airline's right
+
+
+def test_bad_ledger_entry_is_rejected():
+    with pytest.raises(ValueError):
+        Simulation(RunOptions(write_trace=False, interline_ledger={"UA": 5}))

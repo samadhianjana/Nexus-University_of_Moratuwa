@@ -70,6 +70,10 @@ class RecoveryExchangeCoordinator(Agent):
         self._partner_left: dict[str, int] = {}
         self._refused: set[str] = set()  # flights whose airline sent PARTNER_REFUSAL this round
         self.partner_blocked: dict[str, set[str]] = defaultdict(set)  # pnr -> carriers that kept seats from it
+        # Interline seat ledger from earlier disruptions: "UA->AA" = seats UA's passengers took on AA (UA owes AA).
+        # This run's booked partner seats are added on top (`ledger()`); an airline that owes seats may not refuse.
+        self.prior_ledger: dict[str, int] = {}
+        self.offers_breaking_reciprocity = 0
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
         self._partial: dict[str, list[Itinerary]] = {}  # this round's itineraries too small for the whole group
@@ -359,19 +363,21 @@ class RecoveryExchangeCoordinator(Agent):
         own: dict[str, int] | None = None,
     ) -> list[Offer]:
         """Ask one airline for offers. `own`: how many of the requested seats are for its own passengers, so its
-        partner policy can tell them from partners' (other carriers' totals are not sent)."""
+        partner policy can tell them from partners' (other carriers' totals are not sent). The airline also gets its
+        own debts from the interline ledger, never other airlines' balances."""
+        owes = self.debts(airline.carrier)
         if self.protocol.demand_feedback and round_no > 1:
             # The airline gets its own demand report and decides flight by flight where to release more seats
             # (and reserve seats at a premium); the exchange never sees the reserve or the inventory.
             report = {fid: r for fid, r in (report or {}).items() if fid in owned}
             call = lambda: airline.respond_to_call(  # noqa: E731
-                owned, feedback=report, allow_reserve=self.protocol.reserve_release, own_demand=own
+                owned, feedback=report, allow_reserve=self.protocol.reserve_release, own_demand=own, ledger=owes
             )
         else:
             # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so
             # it may release reserve seats at a premium on every flight.
             scarce = self.protocol.reserve_release and round_no > 1
-            call = lambda: airline.respond_to_call(owned, scarce=scarce, own_demand=own)  # noqa: E731
+            call = lambda: airline.respond_to_call(owned, scarce=scarce, own_demand=own, ledger=owes)  # noqa: E731
         seq = len(self.bus)
         ok, offers = self._call_agent(airline, call, round_no)
         if not ok:
@@ -395,7 +401,33 @@ class RecoveryExchangeCoordinator(Agent):
             self._offer_versions[airline.carrier] = max(self._offer_versions.get(airline.carrier, 0), o.version)
             self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
             accepted.append(o)
-        return accepted
+        return self._check_reciprocity(airline, accepted, owes)
+
+    def _check_reciprocity(self, airline: AirlineInventoryAgent, offers: list[Offer], owes: dict[str, int]) -> list[Offer]:
+        """An airline that owes partners seats must open at least that many to them (or all it offers, if fewer).
+        The exchange keeps the ledger, so it checks this without seeing the airline's inventory. Offers that keep
+        seats from partners in breach of it are refused with OFFER_REJECTED."""
+        owed = max(owes.values(), default=0)
+        capped = [o for o in offers if o.partner_seats is not None]
+        if not owed or not capped:
+            return offers
+        opened = sum(o.seats if o.partner_seats is None else o.partner_seats for o in offers)
+        if opened >= min(sum(o.seats for o in offers), owed):
+            return offers
+        for o in capped:
+            self.offers_rejected += 1
+            self.offers_breaking_reciprocity += 1
+            self.send(
+                MessageType.OFFER_REJECTED,
+                {
+                    "carrier": o.carrier,
+                    "flight_id": o.flight_id,
+                    "offer_id": o.offer_id,
+                    "reason": f"breaks reciprocity: owes partners {owed} seats, opened {opened}",
+                },
+                recipient=airline.agent_id,
+            )
+        return [o for o in offers if o.partner_seats is None]
 
     def _connection_ok(self, inbound: Flight, outbound: Flight) -> bool:
         """The airport's rules (minimum connection time, curfews, slots) and the optional limit on the wait at the hub."""
@@ -467,6 +499,33 @@ class RecoveryExchangeCoordinator(Agent):
                 if used + group.size > cap_seats:
                     return f"economy seat cap: {carrier} {used}+{group.size} > {cap_seats}"
         return ""
+
+    def ledger(self) -> dict[str, int]:
+        """Seats each carrier's passengers have taken on each partner: the prior ledger plus this run's bookings."""
+        out: dict[str, int] = defaultdict(int)
+        for k, n in self.prior_ledger.items():
+            out[k] += n
+        for pnr, a in self.assignments.items():
+            if a.status != "rebooked":
+                continue
+            home = self._carrier_of(pnr)
+            for it, n in a.pieces(self.passengers[pnr].group.size):
+                for carrier in dict.fromkeys(self.flights[f].carrier for f in it.flight_ids):
+                    if carrier != home:
+                        out[f"{home}->{carrier}"] += n
+        return dict(out)
+
+    def debts(self, carrier: str, ledger: dict[str, int] | None = None) -> dict[str, int]:
+        """Net seats `carrier` owes each partner (taken from it minus given to it), only the positive ones."""
+        ledger = self.ledger() if ledger is None else ledger
+        out = {}
+        for key, n in ledger.items():
+            a, _, b = key.partition("->")
+            if a == carrier and b:
+                owed = n - ledger.get(f"{b}->{a}", 0)
+                if owed > 0:
+                    out[b] = owed
+        return out
 
     def _room(self, fid: str, home: str) -> int:
         """Seats left this round on a flight for a group booked with `home`: what the airline offered, and for

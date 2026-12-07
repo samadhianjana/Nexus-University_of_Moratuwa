@@ -34,7 +34,8 @@ passengers use the seats it offers.
   demand is unmet (a "hot" flight) the airline quotes at least that level, so the premium unlocks partner seats.
 * "refuse": no seats for other carriers' passengers.
 Reciprocity overrides the policy: an airline whose passengers took seats on a partner (the exchange's interline
-ledger, `ledger`: partner -> seats owed) opens at least that many seats to partners, at its normal prices.
+ledger, `ledger`: partner -> seats owed) opens that many seats to partners across the offers of one call (or all
+it offers, if fewer), at its normal prices.
 When it keeps requested seats from partners it tells the exchange with PARTNER_REFUSAL (flight, seats withheld,
 reason), never its free-seat count.
 """
@@ -182,12 +183,14 @@ class AirlineInventoryAgent(Agent):
         plan = self._guard(plan, state)
 
         offers: list[Offer] = []
+        owed_left = owed  # reciprocity: the seats owed are opened to partners across this call's offers
         for flight_id in sorted(plan):
             seats, price = plan[flight_id]
             if seats <= 0:
                 continue
-            partner, reason = self._partner_cap(flight_id, seats, price, policy, own.get(flight_id, 0), owed)
+            partner, reason = self._partner_cap(flight_id, seats, price, policy, own.get(flight_id, 0), owed_left)
             if partner is not None:
+                owed_left = max(0, owed_left - partner)
                 wanted_by_partners = max(0, demand.get(flight_id, 0) - own.get(flight_id, 0))
                 withheld = min(seats, wanted_by_partners) - partner
                 if own_demand is not None:  # no need to reveal seats nobody may use

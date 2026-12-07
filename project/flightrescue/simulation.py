@@ -69,6 +69,9 @@ class RunOptions:
     recovery_flights_per_carrier: int = 1  # recovery flights each carrier adds when the weather clears
     # Gap 3: each airline's private partner policy, e.g. {"UA": "refuse", "WN": "own_first"} (default "accept").
     airline_policies: dict[str, str] = field(default_factory=dict)
+    # Interline seat ledger from earlier disruptions: {"UA->AA": 40} = UA's passengers took 40 seats on AA, so UA
+    # owes AA and may not refuse partner passengers until that is repaid.
+    interline_ledger: dict[str, int] = field(default_factory=dict)
 
 
 class Simulation:
@@ -138,6 +141,11 @@ class Simulation:
             opts.protocol,
             original_carrier=sc.flights[sc.disrupted_flight].carrier,
         )
+        for key, n in opts.interline_ledger.items():
+            a, sep, b = key.partition("->")
+            if not sep or not a or not b or a == b or int(n) < 0:
+                raise ValueError(f"bad ledger entry {key!r}={n!r}; use 'UA->AA': seats")
+        self.coordinator.prior_ledger = {k: int(n) for k, n in opts.interline_ledger.items()}
         self.coordinator.on_round_start = self._round_start
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
