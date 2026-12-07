@@ -113,10 +113,12 @@ def compute_metrics(
         "total_delay_minutes": float(d.sum()),
         "total_cost": round(cost, 2),
         "connections": connections,
-        # Rebooked passengers on a direct flight or a transit (one-stop) itinerary, and those whose change of plane
-        # is within 30 min of the hub's minimum connection time (legal, but at risk if the first flight is late)
+        # Rebooked passengers on a direct flight or a one-stop (transit) itinerary, the direct share of them, and
+        # those whose change of plane is within 30 min of the hub's minimum connection time (legal, but at risk if
+        # the first flight is late). A split group's parts count by their own size.
         "passengers_direct": direct,
-        "passengers_transit": transit,
+        "passengers_one_stop": transit,
+        "direct_share_pct": round(100 * direct / (direct + transit), 2) if direct + transit else 0.0,
         "passengers_tight_connection": tight,
         "delay_gini": round(gini(delays), 4),
         # Largest gap between priority classes (e.g. elite vs standard): mean delay in minutes, with stranded

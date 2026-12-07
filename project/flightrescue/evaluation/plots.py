@@ -24,6 +24,7 @@ METRICS = {
     "recovered_pct": "Passengers recovered (%)",
     "mean_delay_minutes": "Mean delay (min)",
     "total_cost": "Total transfer cost",
+    "direct_share_pct": "Rebooked passengers on a direct flight (%)",
     "delay_gini": "Delay inequality (Gini)",
     "class_delay_gap": "Delay gap between priority classes (min)",
     "passengers_delayed_3h_plus": "Passengers delayed 3 h or more",

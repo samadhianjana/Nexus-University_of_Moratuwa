@@ -112,7 +112,7 @@ def test_the_metric_keys_are_stable():
         "passengers_total", "passengers_recovered", "recovered_pct", "passengers_rebooked", "passengers_refund",
         "passengers_pending_approval", "passengers_stranded", "passengers_delayed_3h_plus", "mean_delay_minutes",
         "median_delay_minutes", "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections",
-        "passengers_direct", "passengers_transit", "passengers_tight_connection", "delay_gini",
+        "passengers_direct", "passengers_one_stop", "direct_share_pct", "passengers_tight_connection", "delay_gini",
         "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
         "hard_constraint_violations", "messages_exchanged",
     }  # fmt: skip
@@ -127,8 +127,17 @@ def test_direct_and_transit_passengers_are_counted():
         "C": rebooked_on("C", ["L1", "L3"]),  # 110 min to connect
     }
     m = compute_metrics(groups, a, [], 0, flights=flights, min_connection={"Y": 5})
-    assert (m["passengers_direct"], m["passengers_transit"], m["passengers_tight_connection"]) == (2, 4, 3)
-    assert m["passengers_direct"] + m["passengers_transit"] == m["passengers_rebooked"]
+    assert (m["passengers_direct"], m["passengers_one_stop"], m["passengers_tight_connection"]) == (2, 4, 3)
+    assert m["passengers_direct"] + m["passengers_one_stop"] == m["passengers_rebooked"]
+
+
+def test_direct_share_counts_passengers_not_groups():
+    flights = {"D": flight("D", 600, 870), "L1": flight("L1", 540, 690), "L3": flight("L3", 800, 950)}
+    groups = {"A": group("A", 3), "B": group("B", 2), "C": group("C", 4)}
+    a = {"A": rebooked_on("A", ["D"]), "B": rebooked_on("B", ["L1", "L3"])}  # C is stranded: not counted
+    m = compute_metrics(groups, a, [], 0, flights=flights)
+    assert (m["passengers_direct"], m["passengers_one_stop"], m["direct_share_pct"]) == (3, 2, 60.0)
+    assert compute_metrics(groups, {}, [], 0, flights=flights)["direct_share_pct"] == 0.0
 
 
 def test_airline_economics_counts_partner_seats_and_balances_the_ledger():

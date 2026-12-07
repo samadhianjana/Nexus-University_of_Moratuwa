@@ -56,9 +56,12 @@ def test_direct_only_system_setting_never_books_a_connection():
     both.run()
     direct = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(max_connections=0)))
     direct.run()
-    assert direct.metrics["passengers_transit"] == 0 and direct.metrics["connections"] == 0
+    assert direct.metrics["passengers_one_stop"] == 0 and direct.metrics["connections"] == 0
+    assert direct.metrics["direct_share_pct"] == 100.0
     assert all(len(a.itinerary.flight_ids) == 1 for a in direct.coordinator.assignments.values() if a.itinerary)
-    assert both.metrics["passengers_transit"] > 0  # with both, some passengers do connect on this seed
+    assert both.metrics["passengers_one_stop"] > 0  # with both, some passengers do connect on this seed
+    for m in (both.metrics, direct.metrics):
+        assert m["passengers_direct"] + m["passengers_one_stop"] == m["passengers_rebooked"]
     assert direct.metrics["hard_constraint_violations"] == 0
     assert (max_legs(0), max_legs(1)) == (1, 2)
     with pytest.raises(ValueError):
