@@ -29,6 +29,7 @@ from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
 from .human import ApprovalQueue
 from .messages import Message, MessageType
+from .models import Flight
 from .verifier import ConstraintVerifier
 
 
@@ -129,6 +130,7 @@ class Simulation:
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
         self.seats_sold_to_market = 0  # free seats other customers bought during the negotiation
+        self.recovery_flights: list[str] = []  # flights the airlines added once the weather cleared
 
     # ------------------------------------------------------------------
 
@@ -144,6 +146,40 @@ class Simulation:
             payload["cause"] = cause
         self.bus.publish(Message(type=MessageType.DISRUPTION_NOTICE, sender="simulator", payload=payload))
         return affected
+
+    RECOVERY_FLIGHT_CAPACITY = 180
+
+    def _weather_clears(self) -> None:
+        """The weather clears: each carrier adds recovery flights on the disrupted route, and the exchange asks for
+        capacity again for the waitlisted passengers only. Everyone else keeps their plan."""
+        sc, o = self.scenario, self.opts
+        first = sc.flights[sc.disrupted_flight]
+        added = []
+        for carrier in sorted(self.airlines):
+            for k in range(o.recovery_flights_per_carrier):
+                dep = o.weather_clears_at + 30 * k
+                f = Flight(
+                    f"{carrier}9{k:02d}R", carrier, first.origin, first.dest, dep, dep + first.arr - first.dep,
+                    self.RECOVERY_FLIGHT_CAPACITY, 0,
+                )
+                if f.flight_id in sc.flights:
+                    continue
+                sc.flights[f.flight_id] = f  # the coordinator, verifier and passenger agents share this schedule
+                self.holds.register_flight(f.flight_id, f.seats_free)
+                self.airlines[carrier].add_flight(f)
+                self.recovery_flights.append(f.flight_id)
+                added.append({"flight_id": f.flight_id, "carrier": carrier, "route": f"{f.origin}-{f.dest}", "dep": f.dep, "seats": f.seats_free})
+        waiting = [p for p, a in self.coordinator.assignments.items() if a.status == "waitlisted"]
+        self.bus.publish(
+            Message(
+                type=MessageType.CAPACITY_ADDED,
+                sender="simulator",
+                payload={"cause": "weather cleared", "at": o.weather_clears_at, "flights": added, "waitlisted_pnrs": len(waiting)},
+            )
+        )
+        if waiting:
+            self.coordinator.invalidate(waiting)
+            self.coordinator.recover(waiting, not_before=o.weather_clears_at, waitlist=True)
 
     def _round_start(self, round_no: int) -> None:
         o = self.opts
@@ -306,6 +342,9 @@ class Simulation:
             affected = self.cancel_flight(used.most_common(1)[0][0])
             self.coordinator.invalidate(affected)
             self.coordinator.recover(affected, not_before=start, waitlist=self.weather)
+
+        if self.weather:
+            self._weather_clears()
 
         self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))

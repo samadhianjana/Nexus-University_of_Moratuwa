@@ -37,6 +37,7 @@ const KIND_OF_TYPE = {
   DEMAND_REPORT: "call",
   OFFER_REJECTED: "reject",
   WAITLISTED: "reject",
+  CAPACITY_ADDED: "offer",
 };
 
 export const kindOf = (e) => KIND_OF_TYPE[e.type] || "call";
@@ -94,6 +95,7 @@ export function stepOf(e) {
       return 0;
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
+    case "CAPACITY_ADDED":
       return 1;
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? 1 : 3;
@@ -164,6 +166,7 @@ export function legsOf(e) {
   switch (e.type) {
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
+    case "CAPACITY_ADDED":
       return [leg("ops", "hub")];
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? [leg("ops", "hub")] : [leg(p.agent, "hub")];
@@ -463,6 +466,8 @@ export function narrate(e) {
       return `${agentName(p.agent)} is marked as failed: ${p.reason}.`;
     case "AGENT_RECOVERED":
       return `${agentName(p.agent)} is answering again.`;
+    case "CAPACITY_ADDED":
+      return `The weather has cleared: airlines add ${(p.flights || []).length} recovery flights (${(p.flights || []).map((f) => f.flight_id).join(", ")}); only the ${p.waitlisted_pnrs} waitlisted groups are replanned.`;
     case "WAITLISTED":
       return `${p.pnr} (${p.size} passengers) has no seat yet and is waitlisted for new capacity; a refund is still offered.`;
     case "RUN_FINISHED":
@@ -506,6 +511,7 @@ export function noteOf(e) {
   const p = e.payload || {};
   if (e.type === "DISRUPTION_NOTICE") return `${p.flight_id} cancelled`;
   if (e.type === "SEAT_LOSS") return `${p.flight_id} −${p.seats_lost} seats`;
+  if (e.type === "CAPACITY_ADDED") return `+${(p.flights || []).length} recovery flights`;
   if (e.type === "AGENT_FAILURE") return "exchange outage";
   if (e.type === "CALL_FOR_CAPACITY") return `seats for ${p.groups} groups?`;
   if (e.type === "DEMAND_REPORT") return p.short_flights ? `report: ${p.unmet_seats} seats short on ${p.short_flights} flights` : "report: nothing short";

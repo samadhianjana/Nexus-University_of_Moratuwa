@@ -143,6 +143,44 @@ def test_weather_mode_switches_to_triage_matching(weather_run):
     assert ProtocolConfig().matching == "optimal"  # the shared default is not touched
 
 
+@pytest.fixture(scope="module")
+def cleared_run():
+    """Seed 42 with 40 passengers per cancelled nonstop: tomorrow's flights do not take everyone, so recovery
+    flights are needed once the weather clears. Records the assignments just before the weather clears."""
+    sim = Simulation(RunOptions(seed=42, weather_cancel_share=0.9, weather_passengers_per_flight=40, write_trace=False))
+    before = {}
+    clears = sim._weather_clears
+
+    def record_then_clear():
+        before.update({p: a.to_dict() for p, a in sim.coordinator.assignments.items()})
+        before["_events"] = len(sim.bus)
+        clears()
+
+    sim._weather_clears = record_then_clear
+    sim.run()
+    return sim, before
+
+
+def test_recovery_flights_replan_only_the_waitlist(cleared_run):
+    sim, before = cleared_run
+    events = before.pop("_events")
+    waiting = {p for p, a in before.items() if a["status"] == "waitlisted"}
+    assert waiting and len(sim.recovery_flights) == len(sim.airlines)  # one recovery flight per carrier
+    after = {p: a.to_dict() for p, a in sim.coordinator.assignments.items()}
+    assert {p: a for p, a in after.items() if p not in waiting} == {p: a for p, a in before.items() if p not in waiting}
+    on_recovery = [
+        p for p, a in sim.coordinator.assignments.items()
+        if a.status == "rebooked" and set(a.itinerary.flight_ids) & set(sim.recovery_flights)
+    ]
+    assert on_recovery and set(on_recovery) <= waiting
+    later = sim.bus.events_since(events)
+    assert later[0].type == MessageType.CAPACITY_ADDED
+    assert [f["flight_id"] for f in later[0].payload["flights"]] == sim.recovery_flights
+    assert {e.payload["pnr"] for e in later if "pnr" in e.payload} <= waiting  # nobody else was replanned
+    assert all(sim.scenario.flights[f].dep >= sim.opts.weather_clears_at for p in on_recovery for f in sim.coordinator.assignments[p].itinerary.flight_ids)
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
 def test_portal_explains_the_waitlist():
     from portal.brand import STATUS_TEXT
 
