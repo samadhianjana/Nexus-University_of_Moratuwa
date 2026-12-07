@@ -11,6 +11,8 @@ const INITIAL = {
   priority: "default",
   cancellations: 1,
   seat_loss_events: 0,
+  inbound_delay_events: 0,
+  inbound_delay_minutes: 60,
   failed_airline: "",
   failed_airline_round: 1,
   failed_passengers_pct: 0,
@@ -80,6 +82,8 @@ export default function ScenarioControls({ onStart, error }) {
         priority: form.priority,
         cancellations: Number(form.cancellations),
         seat_loss_events: Number(form.seat_loss_events),
+        inbound_delay_events: Number(form.inbound_delay_events),
+        inbound_delay_minutes: Number(form.inbound_delay_minutes),
         failed_airline: form.failed_airline || null,
         failed_airline_round: Number(form.failed_airline_round),
         failed_passenger_fraction: Number(form.failed_passengers_pct) / 100,
@@ -183,6 +187,18 @@ export default function ScenarioControls({ onStart, error }) {
             </Field>
             <Field label="Exchange down (min)">
               <input type="number" min="0" max="120" value={form.outage_minutes} onChange={set("outage_minutes")} />
+            </Field>
+          </div>
+          <div className="row2">
+            <Field label="Late first flights" hint="Booked first legs that land late after round 1; broken connections are replanned">
+              <select value={form.inbound_delay_events} onChange={set("inbound_delay_events")}>
+                {[0, 1, 2, 3].map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Minutes late">
+              <input type="number" min="10" max="600" step="5" value={form.inbound_delay_minutes} onChange={set("inbound_delay_minutes")} disabled={!Number(form.inbound_delay_events)} />
             </Field>
           </div>
           <Field label="Seats sold meanwhile" hint="Share of each flight's capacity bought by other customers per minute (%)">

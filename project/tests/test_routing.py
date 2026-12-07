@@ -150,3 +150,21 @@ def test_long_wait_is_labelled():
     r = route_profile(["AA301", "AA303"], flights, lambda a: 45)
     assert r["long_wait"] and not r["tight_connection"]
     assert route_text(r, 1) == "1 stop in Denver · 4 h 30 min to change planes (long wait)"
+
+
+def test_late_first_leg_replans_only_broken_connections():
+    from flightrescue.messages import MessageType
+    from flightrescue.simulation import RunOptions, Simulation
+
+    sim = Simulation(RunOptions(seed=0, passengers=90, high_load=True, write_trace=False, inbound_delay_events=2, inbound_delay_minutes=60))
+    sim.run()
+    delays = [m for m in sim.bus.events_since(0) if m.type == MessageType.FLIGHT_DELAYED]
+    assert delays and all(m.payload["minutes"] == 60 for m in delays)
+    assert sim.metrics["passengers_misconnected"] > 0
+    assert sim.metrics["hard_constraint_violations"] == 0
+    # every final plan, re-checked against the delayed timetable, still meets each hub's minimum connection time
+    for pnr, a in sim.coordinator.assignments.items():
+        if a.status == "rebooked" and a.itinerary:
+            assert not sim.verifier.check_itinerary(sim.scenario.groups[pnr], a.itinerary, sim.coordinator._carrier_of(pnr), 0, set())
+            legs = [sim.scenario.flights[f] for f in a.itinerary.flight_ids]
+            assert a.itinerary.arrival == legs[-1].arr

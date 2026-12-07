@@ -132,6 +132,7 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--routing direct` | Offer direct flights only, instead of direct and one-stop transit flights |
 | `--no-safe-connections` | Rank connections by number only, without preferring ones with time to spare over tight ones |
 | `--max-layover 240` | Never wait longer than this many minutes at a hub (default: no limit) |
+| `--late-first-legs 2 --late-minutes 60` | After round 1, two booked first legs land 60 min late; broken connections are replanned |
 | `--no-reserve-release` / `--no-vouchers` / `--no-splitting` | Turn off reserve seats at a premium, overnight compensation, or group splitting |
 | `--demand-feedback` | Each airline gets a private per-flight demand report between rounds, instead of only a blanket "seats are scarce" from round 2 |
 

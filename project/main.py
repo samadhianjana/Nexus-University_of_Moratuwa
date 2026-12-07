@@ -65,6 +65,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             failed_airline_round=args.failed_airline_round,
             seat_loss_events=args.seat_loss_events,
             seat_loss_fraction=args.seat_loss_fraction,
+            inbound_delay_events=args.late_first_legs,
+            inbound_delay_minutes=args.late_minutes,
             preferences=args.preferences,
             failed_passenger_fraction=args.failed_passengers,
             hub_cancellations=args.hub_cancellations,
@@ -174,6 +176,8 @@ def main() -> None:
     r.add_argument("--failed-airline-round", type=int, default=1, help="round in which that airline goes silent")
     r.add_argument("--seat-loss-events", type=int, default=0, help="busy flights that lose seats after round 1")
     r.add_argument("--seat-loss-fraction", type=float, default=0.5, help="share of the rebooked seats each such flight loses")
+    r.add_argument("--late-first-legs", type=int, default=0, help="booked first legs announced late after round 1 (missed connections)")
+    r.add_argument("--late-minutes", type=int, default=60, help="how late each such flight lands")
     r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible"], help="passenger flexibility")
     r.add_argument("--failed-passengers", type=float, default=0.0, help="share of passenger agents that never answer")
     r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])

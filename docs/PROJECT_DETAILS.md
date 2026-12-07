@@ -59,6 +59,20 @@ The alternatives the exchange suggests are **both direct flights and transit fli
 - **Long waits:** a wait of more than 4 hours at the hub is labelled "long wait". An optional hard limit exists
   (`max_layover_minutes`, `--max-layover`) but is off by default. A 4-hour limit cost up to 1.5 points of
   recovery and about 30 minutes of mean delay, because a long wait was often still the earliest way to arrive.
+- **Late first flight (missed connection):** after round 1, the booked first legs carrying the most transit
+  passengers can be announced late (`inbound_delay_events`, `inbound_delay_minutes`; `--late-first-legs`,
+  `--late-minutes`; "Late first flights" on the dashboard). The simulator sends `FLIGHT_DELAYED` and re-checks every
+  booking on that flight against the new times:
+  - Connection still at least the hub's minimum (plus 30 min for assisted travellers): the booking is kept.
+  - Direct passengers, or passengers whose delayed flight is their last leg: they simply arrive later.
+  - Connection broken, or the later arrival misses the group's deadline: the seats go back and the group is
+    replanned in the next round, like seat loss.
+
+  `passengers_misconnected` counts the passengers whose connection broke. With two first legs 60 minutes late
+  (10 seeds), about 10 passengers per run missed a connection. About 95% of them were rebooked with 90 passengers,
+  80% with three airlines hit, and 40% with 250 passengers, where seats are scarce. Rule violations were 0. Safe
+  connections barely change this, because a 60-minute delay is larger than the 30-minute "tight" margin. This event
+  is not in the baseline benchmark, because the central planners do not model it.
 - **Passenger's choice:** a passenger can ask for direct flights only, through the portal or the chatbot
   (`direct_only`). Their agent then refuses every transit option.
 - **Network policy:** `ProtocolConfig.routing` is `"both"` (the default) or `"direct"`. The same setting is
@@ -211,7 +225,7 @@ after building a `Simulation` and before `run()`:
   federated system carries `rule_violations`, the delivered plans that break a hard rule when re-checked after the
   run (0 with the verifier on).
 
-Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `routing` ("both" or "direct"), `reserve_release`, `demand_feedback`,
+Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `routing` ("both" or "direct"), `safe_connections`, `max_layover_minutes`, `reserve_release`, `demand_feedback`,
 `vouchers`, `group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
 
 ## Comparison systems and evaluation

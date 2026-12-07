@@ -17,6 +17,7 @@ export const KINDS = {
 const KIND_OF_TYPE = {
   DISRUPTION_NOTICE: "disruption",
   SEAT_LOSS: "disruption",
+  FLIGHT_DELAYED: "disruption",
   AGENT_FAILURE: "disruption",
   CALL_FOR_CAPACITY: "call",
   RETRY: "call",
@@ -48,7 +49,7 @@ export const STEPS = [
     title: "Flight cancelled",
     later: "What changed",
     text: "The flight-ops feed reports the cancellation. Every booking on the flight gets its own passenger agent, which will negotiate for that group.",
-    laterText: "Seats can disappear while the agents negotiate: an aircraft swap, or other customers buying. Groups that lose their booking go back into the next round.",
+    laterText: "Things change while the agents negotiate: seats disappear (an aircraft swap, other customers buying), or a booked first flight will land late and break a connection. Groups that lose their booking go back into the next round.",
     self: "Passenger asks",
     selfText: "After recovery, passengers use the airline's portal or chatbot to state their needs, see other flights, switch or take a refund. Every request runs through the same protocol below: fresh offers, the passenger agent's own filter, a hold and the verifier.",
   },
@@ -109,6 +110,7 @@ export function stepOf(e) {
       return 0;
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
+    case "FLIGHT_DELAYED":
     case "PASSENGER_REQUEST":
       return 1;
     case "AGENT_FAILURE":
@@ -188,6 +190,7 @@ export function legsOf(e) {
   switch (e.type) {
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
+    case "FLIGHT_DELAYED":
       return [leg("ops", "hub")];
     case "PASSENGER_REQUEST":
       return [leg("pax", "hub")];
@@ -412,6 +415,9 @@ export function stateAt(events, upto) {
         s.seatLoss.push(p);
         for (const [pnr, g] of s.pax) if (g.status === "committed") atRisk.add(pnr);
         break;
+      case "FLIGHT_DELAYED": // a booked group that negotiates again afterwards has missed its connection
+        for (const [pnr, g] of s.pax) if (g.status === "committed" && (g.flights || []).includes(p.flight_id)) atRisk.add(pnr);
+        break;
       case "RUN_FINISHED":
         s.finished = p;
         atRisk.clear(); // recovery is over: later messages about a group are self-service, not a lost booking
@@ -505,6 +511,8 @@ export function narrate(e) {
     case "PLAN_MODIFIED":
       if (byPassenger(p)) return `${p.pnr} switches from ${route(p.from) || "no booking"} to ${route(p.to)}.`;
       return `The controller changed ${p.pnr} from ${route(p.from)} to ${route(p.to)}.`;
+    case "FLIGHT_DELAYED":
+      return `${p.flight_id} ${String(p.route ?? "").replace("-", " → ")} will land ${mins(p.minutes)} late: ${p.missed_connections} group${p.missed_connections === 1 ? "" : "s"} miss their connection and go back into negotiation; ${p.connections_kept} still make it.`;
     case "SEAT_LOSS":
       return `${p.flight_id} loses ${p.seats_lost} seats mid-negotiation; ${p.affected_pnrs} groups lose their plan.`;
     case "TIMEOUT":
@@ -566,6 +574,7 @@ export function noteOf(e) {
   const p = e.payload || {};
   if (e.type === "DISRUPTION_NOTICE") return `${p.flight_id} cancelled`;
   if (e.type === "SEAT_LOSS") return `${p.flight_id} −${p.seats_lost} seats`;
+  if (e.type === "FLIGHT_DELAYED") return `${p.flight_id} +${p.minutes} min: ${p.missed_connections} missed`;
   if (e.type === "AGENT_FAILURE") return "exchange outage";
   if (e.type === "CALL_FOR_CAPACITY") return p.self_service ? `fresh seats for ${p.self_service}?` : `seats for ${p.groups} groups?`;
   if (e.type === "PASSENGER_REQUEST")

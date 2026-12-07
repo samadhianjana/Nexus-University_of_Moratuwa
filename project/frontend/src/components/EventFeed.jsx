@@ -13,6 +13,7 @@ const TYPE_CLASS = {
   RETRY: "warn",
   AGENT_RECOVERED: "good",
   SEAT_LOSS: "bad",
+  FLIGHT_DELAYED: "bad",
   PLAN_MODIFIED: "human",
   AIRLINE_OFFER: "info",
   CALL_FOR_CAPACITY: "info",
@@ -26,6 +27,8 @@ function summary(e) {
   if (e.type === "DEMAND_REPORT")
     return `to ${p.carrier}: ${p.unmet_seats} seats still wanted on ${p.short_flights} flights, ${p.unwanted_flights} offered flights unused`;
   if (e.type === "OFFER_REJECTED") return `${p.carrier} ${p.flight_id}: ${p.reason}`;
+  if (e.type === "FLIGHT_DELAYED")
+    return `${p.flight_id} ${p.route ?? ""} lands ${p.minutes} min late: ${p.missed_connections} groups miss their connection, ${p.connections_kept} still connect`;
   if (e.type === "PASSENGER_REQUEST")
     return `${p.pnr} via ${p.by === "passenger-chat" ? "chatbot" : "portal"}: ${p.action}${Array.isArray(p.flights) ? ` ${p.flights.join(" → ")}` : ""}${p.fields?.length ? ` (${p.fields.join(", ")})` : ""}`;
   if (e.type === "CALL_FOR_CAPACITY" && p.self_service) return `self-service for ${p.self_service}: ${p.flights} flights`;

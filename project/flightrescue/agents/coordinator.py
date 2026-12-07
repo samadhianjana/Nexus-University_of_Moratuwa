@@ -653,7 +653,7 @@ class RecoveryExchangeCoordinator(Agent):
                 self.passengers_replanned += self.passengers[pnr].group.size
             hold_id = self._hold_by_pnr.pop(pnr, None)
             if hold_id:
-                self.holds.release(hold_id)  # no-op if the seats were already released
+                self.holds.cancel(hold_id)  # held or booked seats go back; no-op if already released
             kept = self._kept.pop(pnr, None)
             if kept:
                 self.holds.cancel(kept[1])

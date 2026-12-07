@@ -46,6 +46,8 @@ class RunRequest(BaseModel):
     failed_airline_round: int = Field(1, ge=1)
     failed_passenger_fraction: float = Field(0.0, ge=0.0, le=1.0)
     seat_loss_events: int = Field(0, ge=0, le=8)
+    inbound_delay_events: int = Field(0, ge=0, le=3)  # booked first legs announced late after round 1
+    inbound_delay_minutes: int = Field(60, ge=10, le=600)
     seat_loss_fraction: float = Field(0.5, ge=0.0, le=1.0)
     preferences: Literal["mixed", "strict", "flexible"] = "mixed"
     priority: Literal["default", "largest_first", "deadline_first", "fifo"] = "default"
@@ -121,6 +123,8 @@ def start_run(req: RunRequest) -> dict:
                 failed_airline=req.failed_airline,
                 failed_airline_round=req.failed_airline_round,
                 seat_loss_events=req.seat_loss_events,
+                inbound_delay_events=req.inbound_delay_events,
+                inbound_delay_minutes=req.inbound_delay_minutes,
                 seat_loss_fraction=req.seat_loss_fraction,
                 preferences=req.preferences,
                 failed_passenger_fraction=req.failed_passenger_fraction,
