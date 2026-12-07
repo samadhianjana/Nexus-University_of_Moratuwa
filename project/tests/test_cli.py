@@ -87,3 +87,13 @@ def test_missing_real_data_gives_a_short_error_not_a_traceback(monkeypatch, tmp_
         assert "error:" in str(e.code) and "missing.csv" in str(e.code) and "README" in str(e.code)
     else:
         raise AssertionError("expected the command to stop")
+
+
+def test_simulate_weather_flags(monkeypatch, capsys):
+    argv = ["main.py", "simulate", "--seed", "3", "--weather", "0.9", "--weather-clears", "21:30", "--weather-pax", "10"]
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+    out = capsys.readouterr().out
+    metrics = json.loads(out[out.index("{"):])
+    assert metrics["weather_flights_cancelled"] > 1 and metrics["hard_constraint_violations"] == 0
+    assert cli.clock_minutes("21:30") == 1290 and cli.clock_minutes("25:00") == 1500

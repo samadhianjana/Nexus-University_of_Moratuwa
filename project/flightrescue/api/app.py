@@ -62,6 +62,12 @@ class RunRequest(BaseModel):
     group_splitting: bool = True
     weights_preset: str = "passenger_first"
     weights: dict[str, float] | None = None
+    # Unexpected weather (0 = off): share of today's hub departures in the window cancelled; see RunOptions
+    weather_cancel_share: float = Field(0.0, ge=0.0, le=1.0)
+    weather_window: tuple[int, int] = (8 * 60, 20 * 60)
+    weather_passengers_per_flight: int = Field(40, ge=1, le=200)
+    weather_clears_at: int = Field(22 * 60, ge=0, le=48 * 60)
+    recovery_flights_per_carrier: int = Field(1, ge=0, le=5)
 
 
 class Decision(BaseModel):
@@ -122,6 +128,11 @@ def start_run(req: RunRequest) -> dict:
                 failed_passenger_fraction=req.failed_passenger_fraction,
                 hub_cancellations=req.hub_cancellations,
                 outage_minutes=req.outage_minutes,
+                weather_cancel_share=req.weather_cancel_share,
+                weather_window=req.weather_window,
+                weather_passengers_per_flight=req.weather_passengers_per_flight,
+                weather_clears_at=req.weather_clears_at,
+                recovery_flights_per_carrier=req.recovery_flights_per_carrier,
                 weights=weights,
                 protocol=ProtocolConfig(
                     priority=req.priority,

@@ -243,3 +243,13 @@ def test_runs_accept_the_federation_options():
     )
     assert r.status_code == 200, r.text
     assert client.post("/api/runs", json={"hub_cancellations": 9}).status_code == 422
+
+
+def test_runs_accept_the_weather_options():
+    r = client.post(
+        "/api/runs",
+        json={"seed": 3, "weather_cancel_share": 0.9, "weather_passengers_per_flight": 10, "weather_clears_at": 1290,
+              "recovery_flights_per_carrier": 2},
+    )
+    assert r.status_code == 200, r.text
+    assert client.post("/api/runs", json={"weather_cancel_share": 1.5}).status_code == 422
