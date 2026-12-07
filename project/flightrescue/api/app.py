@@ -24,7 +24,7 @@ from ..simulation import RunOptions, Simulation
 app = FastAPI(title="FlightRescue Exchange", version=__version__)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8100", "http://127.0.0.1:8100"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -250,6 +250,185 @@ def modify(run_id: str, approval_id: str, m: Modification) -> dict:
         raise HTTPException(409, message)
     sim.refresh_results()
     return {"ok": True, "message": message}
+
+
+# ---------------------------------------------------------------------- passenger self-service
+# Used by the airline portal (project/portal), a separate service. Each call acts for one booking (PNR) of a
+# live run, through the same protocol as the negotiation: fresh airline offers, the passenger agent's own
+# filter, an atomic hold, the verifier, and the controller above the cost threshold.
+
+
+class Preferences(BaseModel):
+    deadline: int | None = Field(None, ge=0, le=72 * 60)  # latest acceptable arrival, minutes from midnight
+    accessibility: bool | None = None
+    keep_together: bool | None = None
+    overnight_ok: bool | None = None
+    prefers_refund: bool | None = None
+    clear_deadline: bool = False  # set to drop an earlier deadline
+
+
+class Choice(BaseModel):
+    flight_ids: list[str]
+    actor: str = "passenger"
+
+
+def _clock(minutes: int) -> str:
+    day, rest = divmod(int(minutes), 24 * 60)
+    return f"{rest // 60:02d}:{rest % 60:02d}" + (f" +{day}" if day else "")
+
+
+def _flight_view(sim: Simulation, fid: str) -> dict:
+    f = sim.scenario.flights.get(fid)
+    if f is None:
+        return {"flight_id": fid}
+    return {
+        "flight_id": f.flight_id,
+        "carrier": f.carrier,
+        "origin": f.origin,
+        "dest": f.dest,
+        "dep": f.dep,
+        "arr": f.arr,
+        "dep_time": _clock(f.dep),
+        "arr_time": _clock(f.arr),
+        "cancelled": f.cancelled,
+    }
+
+
+def _itinerary_view(sim: Simulation, it: dict | None, size: int) -> dict | None:
+    if not it:
+        return None
+    return {
+        "flight_ids": it["flight_ids"],
+        "legs": [_flight_view(sim, fid) for fid in it["flight_ids"]],
+        "arrival": it["arrival"],
+        "arrival_time": _clock(it["arrival"]),
+        "connections": len(it["flight_ids"]) - 1,
+        "price_per_seat": round(it.get("price", 0.0), 2),
+        "total_price": round(it.get("price", 0.0) * size, 2),
+    }
+
+
+def _live_finished(run_id: str) -> Simulation:
+    sim = _get_run(run_id)
+    if sim.status != "finished":
+        raise HTTPException(409, "recovery is still running; try again in a moment")
+    return sim
+
+
+def _group_or_404(sim: Simulation, pnr: str):
+    agent = sim.passengers.get(pnr.upper())
+    if agent is None:
+        raise HTTPException(404, f"booking {pnr} not found in run {sim.run_id}")
+    return agent.group
+
+
+def _booking(sim: Simulation, pnr: str) -> dict:
+    g = _group_or_404(sim, pnr)
+    a = sim.coordinator.assignments.get(g.pnr)
+    ad = a.to_dict() if a else None
+    pending = [r.to_dict() for r in sim.approvals.list("pending") if r.pnr == g.pnr]
+    threshold = sim.opts.protocol.human_approval_cost_threshold
+    return {
+        "run_id": sim.run_id,
+        "run_status": sim.status,
+        "pnr": g.pnr,
+        "passengers": g.size,
+        "origin": g.origin,
+        "dest": g.dest,
+        "priority_class": g.priority_class,
+        "original_flight": _flight_view(sim, g.original_flight),
+        "scheduled_arrival_time": _clock(g.scheduled_arrival),
+        "preferences": {
+            "deadline": g.deadline,
+            "deadline_time": _clock(g.deadline) if g.deadline is not None else None,
+            "accessibility": g.accessibility,
+            "keep_together": g.keep_together,
+            "overnight_ok": g.overnight_ok,
+            "prefers_refund": g.prefers_refund,
+        },
+        "assignment": None
+        if ad is None
+        else {
+            "status": ad["status"],
+            "note": ad["note"],
+            "delay_minutes": ad["delay_minutes"],
+            "itinerary": _itinerary_view(sim, ad["itinerary"], g.size),
+            "parts": [{"size": p["size"], "itinerary": _itinerary_view(sim, p["itinerary"], p["size"])} for p in ad["parts"]],
+        },
+        "pending_approval": pending[0] if pending else None,
+        "approval_threshold": threshold,
+    }
+
+
+@app.get("/api/runs/{run_id}/passengers")
+def list_bookings(run_id: str, limit: int = 200) -> list[dict]:
+    """Bookings of a live run, for the portal's demo panel."""
+    sim = _get_run(run_id)
+    out = []
+    for pnr, agent in list(sim.passengers.items())[:limit]:
+        a = sim.coordinator.assignments.get(pnr)
+        g = agent.group
+        out.append(
+            {
+                "pnr": pnr,
+                "passengers": g.size,
+                "status": a.status if a else "waiting",
+                "accessibility": g.accessibility,
+                "deadline_time": _clock(g.deadline) if g.deadline is not None else None,
+            }
+        )
+    return out
+
+
+@app.get("/api/runs/{run_id}/passengers/{pnr}")
+def get_booking(run_id: str, pnr: str) -> dict:
+    return _booking(_get_run(run_id), pnr)
+
+
+@app.post("/api/runs/{run_id}/passengers/{pnr}/preferences")
+def set_preferences(run_id: str, pnr: str, p: Preferences) -> dict:
+    sim = _live_finished(run_id)
+    g = _group_or_404(sim, pnr)
+    changes = {k: v for k, v in p.model_dump().items() if v is not None and k != "clear_deadline"}
+    if p.clear_deadline:
+        changes["deadline"] = None
+    sim.coordinator.update_preferences(g.pnr, changes)
+    return _booking(sim, g.pnr)
+
+
+@app.get("/api/runs/{run_id}/passengers/{pnr}/options")
+def passenger_options(run_id: str, pnr: str, limit: int = 3) -> dict:
+    sim = _live_finished(run_id)
+    g = _group_or_404(sim, pnr)
+    options = sim.coordinator.passenger_options(g.pnr, limit=max(1, min(limit, 6)))
+    threshold = sim.opts.protocol.human_approval_cost_threshold
+    views = []
+    for it in options:
+        v = _itinerary_view(sim, it, g.size)
+        v["delay_minutes"] = max(0, it["arrival"] - g.scheduled_arrival)
+        v["needs_approval"] = it["price"] * g.size > threshold
+        views.append(v)
+    return {"pnr": g.pnr, "options": views}
+
+
+@app.post("/api/runs/{run_id}/passengers/{pnr}/choose")
+def choose_option(run_id: str, pnr: str, c: Choice) -> dict:
+    sim = _live_finished(run_id)
+    g = _group_or_404(sim, pnr)
+    ok, status = sim.coordinator.passenger_rebook(g.pnr, c.flight_ids, c.actor)
+    if not ok:
+        raise HTTPException(409, status)
+    sim.refresh_results()
+    return {"ok": True, "status": status, "booking": _booking(sim, g.pnr)}
+
+
+@app.post("/api/runs/{run_id}/passengers/{pnr}/refund")
+def request_refund(run_id: str, pnr: str) -> dict:
+    sim = _live_finished(run_id)
+    g = _group_or_404(sim, pnr)
+    sim.coordinator.passenger_refund(g.pnr)
+    sim.refresh_results()
+    return {"ok": True, "booking": _booking(sim, g.pnr)}
 
 
 @app.get("/api/benchmark")

@@ -97,6 +97,13 @@ class HoldStore:
         with self._lock:
             self._db.execute("UPDATE holds SET state='released' WHERE hold_id=? AND state='held'", (hold_id,))
 
+    def cancel(self, hold_id: str) -> None:
+        """Give back the seats of a hold or a committed booking (the passenger moved to another plan)."""
+        with self._lock:
+            self._db.execute(
+                "UPDATE holds SET state='released' WHERE hold_id=? AND state IN ('held','committed')", (hold_id,)
+            )
+
     def release_flight(self, flight_id: str) -> list[str]:
         """Release committed and held seats on a flight (e.g. after it is cancelled). Returns affected PNRs."""
         with self._lock:
