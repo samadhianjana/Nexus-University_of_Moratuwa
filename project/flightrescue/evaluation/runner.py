@@ -201,6 +201,9 @@ def run_flightrescue(
         "passengers_replanned": sim.coordinator.passengers_replanned,
         "inventory_revealed_pct": inventory_revealed_pct(sim.coordinator.seats_revealed, sim.scenario),
         "reserve_seats_released": sum(a.reserve_seats_released for a in sim.airlines.values()),
+        "demand_reports": sim.coordinator.demand_reports,
+        "offers_rejected": sim.coordinator.offers_rejected,
+        "offers_guarded": sum(a.offers_guarded for a in sim.airlines.values()),
     }
 
 

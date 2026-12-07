@@ -15,6 +15,16 @@ Objective: maximise expected margin, sum of x[f] * (price[l] * accept[f, l] - di
 near 1 when it is nearly full (scarce seats), so full flights are quoted higher.
 `displacement` is the value of keeping a seat for the airline's own future sales, which grows
 with the load factor, so the budget goes first to flights with spare capacity.
+
+From round 2 the exchange can send a private DEMAND_REPORT on this airline's own flights (seats offered, taken,
+and still wanted by unserved groups). The airline then negotiates flight by flight:
+* "hot": more seats are wanted than last round's offer has left. It reveals more of its free seats at the higher
+  price levels and may sell reserve seats at the premium.
+* "covered": seats are wanted, but last round's leftover offer is enough. It keeps that offer (no smaller, no
+  wider): scarce pricing and reserve seats as on a hot flight, but never more seats than it offered last time.
+* "cold": nobody took last round's offer and nobody is waiting. It reveals no more than last time, at its lowest
+  price.
+Every offer passes a guard before it leaves: never more seats than are free, never a price outside the band.
 """
 
 from __future__ import annotations
@@ -76,6 +86,8 @@ class AirlineInventoryAgent(Agent):
         self.negotiate = negotiate
         self.last_solver_status: str | None = None
         self.reserve_seats_released = 0  # reserve seats offered at the premium under scarcity
+        self.offers_guarded = 0  # offers the outgoing guard corrected or withheld
+        self.last_feedback: dict[str, dict] | None = None  # the last demand report received (private)
 
     def owns(self, flight_id: str) -> bool:
         return flight_id in self._flights
@@ -85,25 +97,54 @@ class AirlineInventoryAgent(Agent):
 
     # ------------------------------------------------------------------ decision
 
-    def respond_to_call(self, demand: dict[str, int], scarce: bool = False) -> list[Offer]:
+    def respond_to_call(
+        self,
+        demand: dict[str, int],
+        scarce: bool = False,
+        feedback: dict[str, dict] | None = None,
+        allow_reserve: bool = True,
+    ) -> list[Offer]:
         """Answer a CALL_FOR_CAPACITY with partial offers for this carrier's flights.
 
         `demand` maps flight_id -> seats requested. `scarce`: the exchange reports that last round's offers did
         not cover demand; the airline may then also sell reserve seats at RESERVE_PREMIUM and reveals more of its
-        free seats at higher price levels. Returns the offers it published.
+        free seats at higher price levels, on every flight. `feedback`: the exchange's demand report on this
+        airline's own flights (flight_id -> offered, taken, unmet); the airline then does this only on the
+        flights where demand was unmet, and holds back on flights nobody took (see the module docstring).
+        `allow_reserve`: whether reserve seats may be sold at all. Returns the offers it published.
         """
         if self.failed:
             return []
         self._version += 1
-        scarce = scarce and self.negotiate  # without negotiation there is no price to unlock reserves with
-        state = self._open_requests(demand, scarce)
+        if not self.negotiate:  # without negotiation there is no price to unlock reserves with
+            scarce, feedback = False, None
+        self.last_feedback = feedback
+        report = feedback or {}
+        def left(r):
+            return max(0, r.get("offered", 0) - r.get("taken", 0))
+
+        hot = {fid for fid, r in report.items() if r.get("unmet", 0) > left(r)}
+        covered = {fid: r["offered"] for fid, r in report.items() if 0 < r.get("unmet", 0) <= left(r)}
+        cold = {
+            fid: r["offered"]
+            for fid, r in report.items()
+            if r.get("offered", 0) > 0 and r.get("taken", 0) == 0 and r.get("unmet", 0) == 0
+        }
+        state = self._open_requests(demand, scarce and allow_reserve, (hot | set(covered)) if allow_reserve else set())
         if not state:
             return []
+        for fid, s in state.items():
+            s["hot"] = scarce or fid in hot or fid in covered
+            if fid in cold:
+                s["cold_cap"] = cold[fid]
+            if fid in covered:
+                s["keep_cap"] = covered[fid]
         if self.negotiate:
-            plan = self._optimise(state, scarce)
+            plan = self._optimise(state)
         else:
             base = self._param("base_transfer_price")
             plan = {fid: (min(s["free"], s["wanted"]), base) for fid, s in state.items()}
+        plan = self._guard(plan, state)
 
         offers: list[Offer] = []
         for flight_id in sorted(plan):
@@ -123,9 +164,10 @@ class AirlineInventoryAgent(Agent):
             self.send(MessageType.AIRLINE_OFFER, offer.to_dict(), recipient="coordinator")
         return offers
 
-    def _open_requests(self, demand: dict[str, int], scarce: bool = False) -> dict[str, dict]:
-        """Private view of each requested flight that still has seats to give. Under scarcity the reserve
-        seats still free are listed separately (`reserve`), to be sold only at the premium."""
+    def _open_requests(self, demand: dict[str, int], scarce: bool = False, hot: set[str] = frozenset()) -> dict[str, dict]:
+        """Private view of each requested flight that still has seats to give. Under scarcity (all flights, or
+        the `hot` ones a demand report named) the reserve seats still free are listed separately (`reserve`), to
+        be sold only at the premium."""
         reserve = int(self._param("reserve_seats"))
         state: dict[str, dict] = {}
         for flight_id, wanted in demand.items():
@@ -134,7 +176,7 @@ class AirlineInventoryAgent(Agent):
                 continue
             total_free = self._holds.free_seats(flight_id)
             free = total_free - reserve
-            spare_reserve = max(0, min(reserve, total_free)) if scarce else 0
+            spare_reserve = max(0, min(reserve, total_free)) if (scarce or flight_id in hot) else 0
             if free <= 0 and spare_reserve <= 0:
                 continue
             load = 1.0 - max(0, free) / max(1, f.capacity)
@@ -149,12 +191,13 @@ class AirlineInventoryAgent(Agent):
     def _acceptance(self, level: float, load: float) -> float:
         return max(0.0, 1.0 - (level - 1.0) * self._param("price_elasticity") * (1.0 - load))
 
-    def _optimise(self, state: dict[str, dict], scarce: bool = False) -> dict[str, tuple[int, float]]:
+    def _optimise(self, state: dict[str, dict]) -> dict[str, tuple[int, float]]:
         """Solve the local CP-SAT model. Returns flight_id -> (seats, transfer price).
 
-        Under scarcity each price level reveals its own share of the free seats (more for a higher price), the
-        call budget no longer applies, and reserve seats r[f] may be added at RESERVE_PREMIUM x base. The offer
-        then carries the average price per seat."""
+        On a scarce ("hot") flight each price level reveals its own share of the free seats (more for a higher
+        price), the call budget does not apply to it, and reserve seats r[f] may be added at RESERVE_PREMIUM x
+        base; the offer then carries the average price per seat. On a "cold" flight (`cold_cap`: nobody took last
+        round's offer) the airline reveals no more than last time, at its lowest price level."""
         base = self._param("base_transfer_price")
         share = self._param("max_reveal_share")
         m = cp_model.CpModel()
@@ -167,10 +210,14 @@ class AirlineInventoryAgent(Agent):
             displacement = base * self._param("displacement_factor") * s["load"] ** 2
             parts = []
             levels[fid] = []
+            if "cold_cap" in s:
+                cap = min(cap, s["cold_cap"])
             for i, level in enumerate(PRICE_LEVELS):
                 y = m.NewBoolVar(f"y_{fid}_{i}")
+                if "cold_cap" in s and i > 0:
+                    m.Add(y == 0)  # nobody took it at the last price: concede to the lowest level
                 level_cap = cap
-                if scarce and s["free"] > 0:
+                if s["hot"] and s["free"] > 0:
                     level_cap = min(s["wanted"], max(1, math.floor(s["free"] * SCARCE_REVEAL_SHARE.get(level, share))))
                 xl = m.NewIntVar(0, level_cap, f"x_{fid}_{i}")
                 m.Add(xl <= level_cap * y)
@@ -187,9 +234,12 @@ class AirlineInventoryAgent(Agent):
                 # a reserve seat displaces a sale on a full flight: its value is the full-load displacement
                 reserve_margin = base * RESERVE_PREMIUM - base * self._param("displacement_factor")
                 terms.append(round(reserve_margin * SCALE) * r[fid])
-        if not scarce:
-            budget = max(1, math.floor(sum(s["free"] for s in state.values()) * self._param("call_budget_share")))
-            m.Add(sum(x.values()) <= budget)
+            if "keep_cap" in s:  # a covered flight: never wider than last round's offer
+                m.Add(x[fid] + (r[fid] if fid in r else 0) <= s["keep_cap"])
+        calm = [fid for fid, s in state.items() if not s["hot"]]
+        if calm:  # the call budget keeps the full inventory hidden; scarce flights are exempt
+            budget = max(1, math.floor(sum(state[f]["free"] for f in calm) * self._param("call_budget_share")))
+            m.Add(sum(x[f] for f in calm) <= budget)
         m.Maximize(sum(terms))
 
         solver = cp_model.CpSolver()
@@ -210,6 +260,24 @@ class AirlineInventoryAgent(Agent):
                 price = (seats * price + extra * base * RESERVE_PREMIUM) / (seats + extra)
             plan[fid] = (seats + extra, price)
         return plan
+
+    def _guard(self, plan: dict[str, tuple[int, float]], state: dict[str, dict]) -> dict[str, tuple[int, float]]:
+        """Last check before offers leave the airline, whatever produced them (solver, fallback, or a future
+        policy or learning component): never more seats than are free now or than were asked for, never a price
+        outside the airline's own band. Corrects the seat count, withholds an offer with a bad price."""
+        base = self._param("base_transfer_price")
+        low, high = base * min(PRICE_LEVELS) - 0.01, base * RESERVE_PREMIUM + 0.01
+        safe: dict[str, tuple[int, float]] = {}
+        for fid, (seats, price) in plan.items():
+            limit = min(self._holds.free_seats(fid), state[fid]["wanted"]) if fid in state else 0
+            if not (low <= price <= high) or not math.isfinite(price):
+                self.offers_guarded += 1
+                continue
+            if seats > limit:
+                self.offers_guarded += 1
+                seats = limit
+            safe[fid] = (max(0, seats), price)
+        return safe
 
     def _fallback(self, state: dict[str, dict]) -> dict[str, tuple[int, float]]:
         """Greedy rule used only if the solver gives no answer."""

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
 import ScenarioControls from "./components/ScenarioControls.jsx";
 import EventFeed from "./components/EventFeed.jsx";
+import RecoveryReplay from "./components/RecoveryReplay.jsx";
 import MetricsSummary from "./components/MetricsSummary.jsx";
 import ApprovalQueue from "./components/ApprovalQueue.jsx";
 import BenchmarkPage from "./components/BenchmarkPage.jsx";
@@ -31,6 +32,7 @@ export default function App() {
   const [startError, setStartError] = useState(null);
   const [closeStream, setCloseStream] = useState(null);
   const [pending, setPending] = useState(0);
+  const [view, setView] = useState("visual");
 
   useEffect(() => {
     api.health().then(() => setBackendOk(true)).catch(() => setBackendOk(false));
@@ -74,13 +76,14 @@ export default function App() {
     try {
       const { run_id } = await api.startRun(options);
       setRunId(run_id);
-      setCloseStream(() =>
-        api.streamEvents(
-          run_id,
-          (msg) => setEvents((prev) => [...prev, msg]),
-          () => finishRun(run_id)
-        )
+      // Open the stream here, not inside a state updater: React may call an updater twice (StrictMode), which
+      // opened two streams and showed every message twice. Messages are also de-duplicated by sequence number.
+      const close = api.streamEvents(
+        run_id,
+        (msg) => setEvents((prev) => (prev.length && prev[prev.length - 1].seq >= msg.seq ? prev : [...prev, msg])),
+        () => finishRun(run_id)
       );
+      setCloseStream(() => close);
     } catch (e) {
       setStartError(e.message); // e.g. real flights chosen but the BTS file has not been downloaded
     }
@@ -165,7 +168,22 @@ export default function App() {
             <ScenarioControls onStart={startRun} error={startError} />
             <div className="stack">
               <MetricsSummary run={run} runId={runId} pending={pending} onReview={() => setTab("approvals")} />
-              <EventFeed events={events} />
+              <div className="view-switch" role="tablist" aria-label="How to show the negotiation">
+                <button role="tab" aria-selected={view === "visual"} onClick={() => setView("visual")}>
+                  <Icon name="radar" size={15} />
+                  Step-by-step replay
+                </button>
+                <button role="tab" aria-selected={view === "log"} onClick={() => setView("log")}>
+                  <Icon name="list" size={15} />
+                  Message log
+                </button>
+              </div>
+              <div hidden={view !== "visual"}>
+                <RecoveryReplay events={events} />
+              </div>
+              <div hidden={view !== "log"}>
+                <EventFeed events={events} />
+              </div>
             </div>
           </div>
         )}

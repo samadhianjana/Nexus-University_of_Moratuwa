@@ -23,6 +23,7 @@ const INITIAL = {
   market_sales_pct: 0,
   matching: "optimal",
   reserve_release: true,
+  demand_feedback: false,
   vouchers: true,
   group_splitting: true,
 };
@@ -89,6 +90,7 @@ export default function ScenarioControls({ onStart, error }) {
         background_sales_per_minute: Number(form.market_sales_pct) / 100,
         matching: form.matching,
         reserve_release: form.reserve_release,
+        demand_feedback: form.demand_feedback,
         vouchers: form.vouchers,
         group_splitting: form.group_splitting,
       });
@@ -230,6 +232,10 @@ export default function ScenarioControls({ onStart, error }) {
           <label className="check">
             <input type="checkbox" checked={form.reserve_release} onChange={set("reserve_release")} />
             Airlines may sell reserve seats at a premium when seats are scarce
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={form.demand_feedback} onChange={set("demand_feedback")} />
+            Each airline gets a private report on its own flights after every round
           </label>
           <label className="check">
             <input type="checkbox" checked={form.vouchers} onChange={set("vouchers")} />

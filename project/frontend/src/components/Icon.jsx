@@ -14,6 +14,11 @@ const PATHS = {
   alert: "M12 9v4m0 3.5h.01M10.3 4.3 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0Z",
   inbox: "M3 13h5l1.5 3h5L16 13h5M5 5h14l2 8v6H3v-6l2-8Z",
   open: "M14 4h6v6m0-6-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
+  pause: "M8 5v14M16 5v14",
+  back: "m15 6-6 6 6 6",
+  skipBack: "M6 5v14M18 6l-8 6 8 6V6Z",
+  skipForward: "M18 5v14M6 6l8 6-8 6V6Z",
+  maximize: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
 };
 
 export default function Icon({ name, size = 18, label, className = "" }) {

@@ -78,6 +78,13 @@ class ProtocolConfig:
     # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True
+    # From round 2 the exchange sends each airline a private demand report on its own flights only: seats offered,
+    # seats taken, and seats still wanted by unserved groups (from their bids and the unoffered flights they said
+    # they would accept). The airline then targets its next offer: more seats, and reserve seats at the premium,
+    # only where demand was left unmet; no wider disclosure where nobody took its seats. False: the airline only
+    # hears a blanket "seats are scarce" from round 2. Off by default: in the benchmark it kept recovery and cost
+    # unchanged and exposed less reserve, but was slightly worse with three airlines hit at once.
+    demand_feedback: bool = False
     # The market does not stop during recovery: between negotiation rounds other customers buy free seats on every
     # flight, at this share of capacity per minute (see MARKET_SALES_PER_MINUTE above). Seats held
     # or booked by the exchange are safe; only unheld free seats are sold. 0 = a frozen market (the default).

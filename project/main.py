@@ -64,6 +64,7 @@ def cmd_simulate(args: argparse.Namespace) -> None:
                 background_sales_per_minute=args.market_sales,
                 matching=args.matching,
                 reserve_release=not args.no_reserve_release,
+                demand_feedback=args.demand_feedback,
                 vouchers=not args.no_vouchers,
                 group_splitting=not args.no_splitting,
             ),
@@ -160,6 +161,11 @@ def main() -> None:
     r.add_argument("--market-sales", type=float, default=0.0, help="share of capacity other customers buy per minute meanwhile")
     r.add_argument("--matching", choices=["optimal", "greedy"], default="optimal", help="how each round matches groups to seats")
     r.add_argument("--no-reserve-release", action="store_true", help="airlines never sell reserve seats")
+    r.add_argument(
+        "--demand-feedback",
+        action="store_true",
+        help="each airline gets a private per-flight demand report between rounds (instead of a blanket scarcity signal)",
+    )
     r.add_argument("--no-vouchers", action="store_true", help="no overnight compensation")
     r.add_argument("--no-splitting", action="store_true", help="never split a group")
     r.add_argument("--message-loss", type=float, default=0.0, help="probability a request to an agent is lost")

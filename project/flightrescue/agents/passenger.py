@@ -48,6 +48,7 @@ class PassengerCoalitionAgent(Agent):
         # Ablation switch: False means no passenger preferences are used. Every offered
         # itinerary is accepted and ranked by arrival time; hard limits stay with the verifier.
         self.active = active
+        self.last_also_wanted: list[Itinerary] = []  # acceptable unoffered itineraries named in the last bid
 
     # ------------------------------------------------------------------ constraints
 
@@ -93,8 +94,15 @@ class PassengerCoalitionAgent(Agent):
         u -= per_connection * connections
         return u
 
-    def bid(self, candidates: list[Itinerary]) -> list[Itinerary]:
-        """Return acceptable itineraries in preference order and publish PASSENGER_BID or REJECT."""
+    WISHLIST_SIZE = 50  # most unoffered itineraries a group names as acceptable, best first
+
+    def bid(self, candidates: list[Itinerary], unoffered: list[Itinerary] | None = None) -> list[Itinerary]:
+        """Return acceptable itineraries in preference order and publish PASSENGER_BID or REJECT.
+
+        `unoffered`: itineraries the group could fly but that no airline offered enough seats on this round. The
+        group names the ones it would accept (`also_wanted`), so the exchange can tell airlines where demand went
+        unmet. Only "acceptable or not" leaves the agent; the preference profile stays private."""
+        self.last_also_wanted: list[Itinerary] = []
         if not self.active:
             ranked = sorted(candidates, key=lambda it: (it.arrival, len(it.flight_ids)))
         else:
@@ -103,14 +111,20 @@ class PassengerCoalitionAgent(Agent):
                 return []
             ranked = [it for it in candidates if self.acceptable(it)[0]]
             ranked.sort(key=self.utility, reverse=True)
+            if unoffered:
+                # acceptable as they are, or only for an overnight voucher (the ask itself stays private)
+                ok = [it for it in unoffered if self.acceptable(it)[0] or self.voucher_ask(it) is not None]
+                wished = sorted(ok, key=self.utility, reverse=True)
+                self.last_also_wanted = wished[: self.WISHLIST_SIZE]
+        also = {"also_wanted": [i.flight_ids for i in self.last_also_wanted]} if self.last_also_wanted else {}
         if ranked:
             self.send(
                 MessageType.PASSENGER_BID,
-                {"pnr": self.group.pnr, "size": self.group.size, "preferred": [i.flight_ids for i in ranked[:3]]},
+                {"pnr": self.group.pnr, "size": self.group.size, "preferred": [i.flight_ids for i in ranked[:3]], **also},
                 "coordinator",
             )
         else:
-            self.send(MessageType.REJECT, {"pnr": self.group.pnr, "reason": "no acceptable offer"}, "coordinator")
+            self.send(MessageType.REJECT, {"pnr": self.group.pnr, "reason": "no acceptable offer", "size": self.group.size, **also}, "coordinator")
         return ranked
 
     def voucher_ask(self, it: Itinerary) -> float | None:
