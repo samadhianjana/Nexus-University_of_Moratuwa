@@ -172,7 +172,9 @@ export function roundsOf(events) {
 }
 
 export const carrierOf = (flightId) => String(flightId).slice(0, 2);
-const flightsOf = (p) => (Array.isArray(p.flights) ? p.flights : []);
+// Flight ids in a payload. CAPACITY_ADDED lists whole flights ({flight_id, carrier, ...}), the rest list ids.
+const flightsOf = (p) =>
+  Array.isArray(p.flights) ? p.flights.map((f) => (typeof f === "string" ? f : f?.flight_id)).filter(Boolean) : [];
 const byPassenger = (p) => String(p.by ?? "").startsWith("passenger");
 const channel = (p) => (p.by === "passenger-chat" ? "the chatbot" : "the airline's portal");
 const airlinesIn = (flights) => [...new Set(flights.map((f) => `airline:${carrierOf(f)}`))];
@@ -579,6 +581,7 @@ export function arrowLabel(step, from, to, t) {
   if (step === 3 && to === "hub") {
     const parts = [];
     if (c("AIRLINE_OFFER")) parts.push(`${plural(c("AIRLINE_OFFER"), "offer")} · ${t.seats} seats`);
+    if (c("PARTNER_REFUSAL")) parts.push(`${plural(c("PARTNER_REFUSAL"), "flight")} kept from partners`);
     if (c("TIMEOUT")) parts.push(plural(c("TIMEOUT"), "timeout"));
     if (c("AGENT_FAILURE")) parts.push("failed");
     if (c("AGENT_RECOVERED")) parts.push("back");
