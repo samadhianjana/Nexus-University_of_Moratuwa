@@ -18,6 +18,7 @@ const TYPE_CLASS = {
   CALL_FOR_CAPACITY: "info",
   DEMAND_REPORT: "info",
   OFFER_REJECTED: "bad",
+  PASSENGER_REQUEST: "info",
 };
 
 function summary(e) {
@@ -25,6 +26,9 @@ function summary(e) {
   if (e.type === "DEMAND_REPORT")
     return `to ${p.carrier}: ${p.unmet_seats} seats still wanted on ${p.short_flights} flights, ${p.unwanted_flights} offered flights unused`;
   if (e.type === "OFFER_REJECTED") return `${p.carrier} ${p.flight_id}: ${p.reason}`;
+  if (e.type === "PASSENGER_REQUEST")
+    return `${p.pnr} via ${p.by === "passenger-chat" ? "chatbot" : "portal"}: ${p.action}${Array.isArray(p.flights) ? ` ${p.flights.join(" → ")}` : ""}${p.fields?.length ? ` (${p.fields.join(", ")})` : ""}`;
+  if (e.type === "CALL_FOR_CAPACITY" && p.self_service) return `self-service for ${p.self_service}: ${p.flights} flights`;
   if (p.agent) return `${p.agent} round ${p.round ?? "?"}${p.attempt ? ` attempt ${p.attempt}` : ""}${p.reason ? ` (${p.reason})` : ""}`;
   if (p.seats_lost != null) return `${p.flight_id} lost ${p.seats_lost} seats, ${p.affected_pnrs} groups replanned`;
   if (p.from && p.to) return `${p.pnr}: ${p.from.join(" → ")} changed to ${p.to.join(" → ")} by ${p.by}`;

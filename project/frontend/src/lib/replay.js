@@ -36,6 +36,7 @@ const KIND_OF_TYPE = {
   PLAN_MODIFIED: "human",
   DEMAND_REPORT: "call",
   OFFER_REJECTED: "reject",
+  PASSENGER_REQUEST: "bid",
 };
 
 export const kindOf = (e) => KIND_OF_TYPE[e.type] || "call";
@@ -48,6 +49,8 @@ export const STEPS = [
     later: "What changed",
     text: "The flight-ops feed reports the cancellation. Every booking on the flight gets its own passenger agent, which will negotiate for that group.",
     laterText: "Seats can disappear while the agents negotiate: an aircraft swap, or other customers buying. Groups that lose their booking go back into the next round.",
+    self: "Passenger asks",
+    selfText: "After recovery, passengers use the airline's portal or chatbot to state their needs, see other flights, switch or take a refund. Every request runs through the same protocol below: fresh offers, the passenger agent's own filter, a hold and the verifier.",
   },
   {
     n: 2,
@@ -78,8 +81,21 @@ export const STEPS = [
     n: 7,
     title: "Book or escalate",
     text: "A plan that passes is booked at once. Expensive plans and group splits wait for a human controller instead.",
+    self: "Book or escalate",
+    selfText: "A switch that passes is booked, and only then are the old seats given back. An expensive choice waits for the controller while the passenger keeps the booking they have; if the controller refuses, nothing is lost.",
   },
 ];
+
+// Messages after the run has finished: passengers acting through the airline's portal or chatbot.
+export const SELF_SERVICE = "self";
+export const roundName = (r) => (r === SELF_SERVICE ? "Self-service" : `Round ${r}`);
+// The title and text of a step, which change for later rounds (what changed) and for self-service.
+export function stepInfo(step, round) {
+  const info = STEPS[step - 1];
+  if (round === SELF_SERVICE && info.self) return { title: info.self, text: info.selfText };
+  if (step === 1 && round > 1) return { title: info.later, text: info.laterText };
+  return { title: info.title, text: info.text };
+}
 
 export const OUTCOME_TEXT =
   "Recovery stops when every group is booked, refunded or waiting for the controller, or when no further round can help.";
@@ -93,6 +109,7 @@ export function stepOf(e) {
       return 0;
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
+    case "PASSENGER_REQUEST":
       return 1;
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? 1 : 3;
@@ -108,6 +125,7 @@ export function stepOf(e) {
     case "PASSENGER_BID":
       return 4;
     case "REJECT":
+      if (e.payload?.reason === "passenger chose refund") return 7;
       return e.sender.startsWith("passenger") ? 4 : 5;
     case "PROVISIONAL_MATCH":
       return 5;
@@ -124,15 +142,20 @@ export function stepOf(e) {
 }
 
 // The round each message belongs to. Changes reported after a round's bookings (a seat loss) open the next round.
+// Everything after RUN_FINISHED is self-service through the portal, not another round.
 export function roundsOf(events) {
   const out = new Array(events.length);
   let r = 0;
+  let after = false;
   events.forEach((e, i) => {
+    if (after) return void (out[i] = SELF_SERVICE);
     if (e.type === "CALL_FOR_CAPACITY") r = e.payload?.round ?? r + 1;
     out[i] = Math.max(1, r);
+    if (e.type === "RUN_FINISHED") after = true;
   });
   let next = null;
   for (let i = events.length - 1; i >= 0; i--) {
+    if (out[i] === SELF_SERVICE) continue;
     if (events[i].type === "CALL_FOR_CAPACITY") next = out[i];
     else if (stepOf(events[i]) === 1 && next != null) out[i] = next;
   }
@@ -141,6 +164,8 @@ export function roundsOf(events) {
 
 export const carrierOf = (flightId) => String(flightId).slice(0, 2);
 const flightsOf = (p) => (Array.isArray(p.flights) ? p.flights : []);
+const byPassenger = (p) => String(p.by ?? "").startsWith("passenger");
+const channel = (p) => (p.by === "passenger-chat" ? "the chatbot" : "the airline's portal");
 const airlinesIn = (flights) => [...new Set(flights.map((f) => `airline:${carrierOf(f)}`))];
 
 // How long each message takes in the replay, in beats. Seat-race rejections are most of a run's messages but the
@@ -164,6 +189,8 @@ export function legsOf(e) {
     case "DISRUPTION_NOTICE":
     case "SEAT_LOSS":
       return [leg("ops", "hub")];
+    case "PASSENGER_REQUEST":
+      return [leg("pax", "hub")];
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? [leg("ops", "hub")] : [leg(p.agent, "hub")];
     case "CALL_FOR_CAPACITY":
@@ -193,8 +220,9 @@ export function legsOf(e) {
       return [...airlinesIn(flightsOf(p)).map((a) => leg("hub", a)), leg("hub", "pax")];
     case "ESCALATION":
       return [leg("hub", "human")];
+    case "PLAN_MODIFIED": // a passenger's own switch is booked by the exchange; a controller's change comes from them
+      return byPassenger(p) ? [leg("hub", "pax")] : [leg("human", "hub")];
     case "HUMAN_DECISION":
-    case "PLAN_MODIFIED":
       return [leg("human", "hub")];
     default:
       return [];
@@ -251,6 +279,8 @@ export function stateAt(events, upto) {
     seatLoss: [],
     bumped: 0,
   };
+  // Seats follow each hold by its id, so a switch, a refund or a booking kept during approval moves the right seats.
+  const holds = new Map(); // hold_id -> { pnr, flights, state: "held" | "booked" | "gone" }
   const pax = (pnr) => {
     if (!s.pax.has(pnr)) s.pax.set(pnr, { status: "waiting", size: 1, flights: null, delay: null });
     return s.pax.get(pnr);
@@ -267,14 +297,18 @@ export function stateAt(events, upto) {
   // A seat loss takes seats from groups already booked, but the log has no message per group: a booked group that
   // shows up in the negotiation again after a seat loss has lost its booking.
   const atRisk = new Set();
+  const unbook = (flights, size) => {
+    for (const fid of flights || []) {
+      flight(fid).booked = Math.max(0, flight(fid).booked - size);
+      airline(carrierOf(fid)).seatsBooked = Math.max(0, airline(carrierOf(fid)).seatsBooked - size);
+    }
+  };
   const unbookIfBumped = (pnr) => {
     const g = s.pax.get(pnr);
     if (!g || g.status !== "committed" || !atRisk.has(pnr)) return;
     atRisk.delete(pnr);
-    for (const fid of g.flights || []) {
-      flight(fid).booked = Math.max(0, flight(fid).booked - g.size);
-      airline(carrierOf(fid)).seatsBooked = Math.max(0, airline(carrierOf(fid)).seatsBooked - g.size);
-    }
+    unbook(g.flights, g.size);
+    if (holds.has(g.holdId)) holds.get(g.holdId).state = "gone";
     s.bumped += 1;
     g.status = "bumped";
   };
@@ -288,6 +322,7 @@ export function stateAt(events, upto) {
         s.disruption = p;
         break;
       case "CALL_FOR_CAPACITY":
+        if (p.self_service) break; // one passenger looking at options in the portal: nobody else is affected
         for (const g of s.pax.values()) if (!PAX_DONE.has(g.status) && g.status !== "bumped") g.status = "waiting";
         break;
       case "AIRLINE_OFFER": {
@@ -302,11 +337,12 @@ export function stateAt(events, upto) {
       case "PASSENGER_BID": {
         const g = pax(p.pnr);
         g.size = p.size ?? g.size;
-        g.status = "bid";
+        if (!p.self_service) g.status = "bid"; // options shown in the portal change nothing until the passenger picks one
         break;
       }
       case "REJECT":
-        if (e.sender.startsWith("passenger")) pax(p.pnr).status = p.reason === "prefers refund" ? "refund" : "no_offer";
+        if (p.reason === "passenger chose refund") pax(p.pnr).status = "refund";
+        else if (e.sender.startsWith("passenger")) pax(p.pnr).status = p.reason === "prefers refund" ? "refund" : "no_offer";
         break;
       case "PROVISIONAL_MATCH": {
         const g = pax(p.pnr);
@@ -316,14 +352,16 @@ export function stateAt(events, upto) {
       }
       case "SEAT_HOLD": {
         const g = pax(p.pnr);
-        g.status = "held";
+        if (g.status !== "committed") g.status = "held"; // a booked passenger keeps their booking meanwhile
+        if (p.hold_id) holds.set(p.hold_id, { pnr: p.pnr, flights: flightsOf(p), state: "held" });
         for (const fid of flightsOf(p)) flight(fid).held += g.size;
         break;
       }
       case "COMMIT": {
         const g = pax(p.pnr);
-        const fl = flightsOf(p).length ? flightsOf(p) : g.flights || [];
-        if (g.status !== "committed") {
+        const h = holds.get(p.hold_id);
+        const fl = flightsOf(p).length ? flightsOf(p) : h?.flights.length ? h.flights : g.flights || [];
+        if (h ? h.state === "held" : g.status !== "committed") {
           for (const fid of fl) {
             const f = flight(fid);
             f.booked += g.size;
@@ -331,15 +369,27 @@ export function stateAt(events, upto) {
             airline(carrierOf(fid)).seatsBooked += g.size;
           }
         }
+        if (h) h.state = "booked";
         g.status = "committed";
         g.flights = fl;
+        g.booked = fl;
+        g.holdId = p.hold_id ?? g.holdId;
         g.delay = p.delay ?? g.delay;
         break;
       }
       case "RELEASE": {
         const g = pax(p.pnr);
-        if (g.status !== "committed") g.status = "released";
-        for (const fid of g.flights || []) flight(fid).held = Math.max(0, flight(fid).held - g.size);
+        const h = holds.get(p.hold_id);
+        const wasBooked = h?.state === "booked";
+        if (wasBooked) unbook(h.flights, g.size); // a booking given back: switched, refunded or replaced
+        else for (const fid of h ? h.flights : g.flights || []) flight(fid).held = Math.max(0, flight(fid).held - g.size);
+        if (h) h.state = "gone";
+        if (String(p.reason ?? "").includes("current booking kept")) {
+          g.status = "committed"; // the controller refused the passenger's new choice; the old booking stands
+          g.flights = g.booked ?? g.flights;
+        } else if (g.status !== "committed" || (wasBooked && g.holdId === p.hold_id)) {
+          g.status = "released";
+        }
         break;
       }
       case "ESCALATION": {
@@ -350,7 +400,7 @@ export function stateAt(events, upto) {
         break;
       }
       case "HUMAN_DECISION":
-        if (p.status === "rejected" && p.pnr) pax(p.pnr).status = "released";
+        if (p.status === "rejected" && p.pnr && pax(p.pnr).status !== "committed") pax(p.pnr).status = "released";
         break;
       case "AGENT_FAILURE":
         if (typeof p.agent === "string" && p.agent.startsWith("airline:")) airline(p.agent.slice(8)).failed = true;
@@ -364,6 +414,7 @@ export function stateAt(events, upto) {
         break;
       case "RUN_FINISHED":
         s.finished = p;
+        atRisk.clear(); // recovery is over: later messages about a group are self-service, not a lost booking
         for (const g of s.pax.values()) if (!PAX_DONE.has(g.status)) g.status = "stranded";
         break;
       default:
@@ -404,6 +455,7 @@ export function narrate(e) {
     case "DISRUPTION_NOTICE":
       return `${p.flight_id} ${String(p.route ?? "").replace("-", " → ")} is cancelled. The exchange starts recovery.`;
     case "CALL_FOR_CAPACITY":
+      if (p.self_service) return `For ${p.self_service}, the exchange asks the airlines for fresh seats on ${p.flights} flights.`;
       return `Round ${p.round}: the exchange asks every airline for seats for ${p.groups} groups on ${p.flights} candidate flights.`;
     case "AIRLINE_OFFER":
       return `Airline ${p.carrier} offers ${p.seats} seats on ${p.flight_id} at ${money(p.transfer_price)} a seat.`;
@@ -416,9 +468,18 @@ export function narrate(e) {
         short.length ? `${p.unmet_seats} seats still wanted on ${short.length} flight${short.length > 1 ? "s" : ""} (${top})` : "no demand left unmet"
       }${p.unwanted_flights ? `; ${p.unwanted_flights} offered flight${p.unwanted_flights > 1 ? "s" : ""} nobody took` : ""}.`;
     }
+    case "PASSENGER_REQUEST": {
+      const how = channel(p);
+      if (p.action === "options") return `${p.pnr} asks for other flights through ${how}.`;
+      if (p.action === "choose") return `${p.pnr} picks ${route(p.flights)} through ${how}.`;
+      if (p.action === "refund") return `${p.pnr} asks for a refund instead of travelling, through ${how}.`;
+      if (p.action === "preferences") return `${p.pnr} updates their needs through ${how}${p.fields?.length ? `: ${p.fields.join(", ").replace(/_/g, " ")}` : ""}.`;
+      return `${p.pnr} sends a request through ${how}.`;
+    }
     case "OFFER_REJECTED":
       return `The exchange refuses Airline ${p.carrier}'s offer on ${p.flight_id}: ${p.reason}.`;
     case "REJECT":
+      if (p.reason === "passenger chose refund") return `${p.pnr} is refunded; any seats they had go back to the airlines.`;
       return e.sender.startsWith("passenger")
         ? `${p.pnr} declines every offer: ${p.reason}${alsoWanted(p)}.`
         : `${p.pnr} cannot have ${route(flightsOf(p)) || "that plan"}: ${p.reason}.`;
@@ -441,6 +502,7 @@ export function narrate(e) {
     case "HUMAN_DECISION":
       return `The controller ${p.status} the plan for ${p.pnr}.`;
     case "PLAN_MODIFIED":
+      if (byPassenger(p)) return `${p.pnr} switches from ${route(p.from) || "no booking"} to ${route(p.to)}.`;
       return `The controller changed ${p.pnr} from ${route(p.from)} to ${route(p.to)}.`;
     case "SEAT_LOSS":
       return `${p.flight_id} loses ${p.seats_lost} seats mid-negotiation; ${p.affected_pnrs} groups lose their plan.`;
@@ -464,8 +526,10 @@ export function arrowLabel(step, from, to, t) {
   if (!t || !t.n) return "";
   const c = (type) => t.types[type] || 0;
   const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  if (step === 1 && c("PASSENGER_REQUEST") && t.notes.length > 3) return plural(c("PASSENGER_REQUEST"), "passenger request");
   if (step === 1) return t.notes.join(" · ");
   if (step === 2 && c("DEMAND_REPORT")) return t.notes.filter((n) => n.startsWith("report")).join(" · ");
+  if (step === 2 && c("CALL_FOR_CAPACITY") > 1 && t.notes[0]?.startsWith("fresh")) return `fresh seats for ${c("CALL_FOR_CAPACITY")} passenger requests`;
   if (step === 2) return t.notes[0] ?? "seats needed";
   if (step === 3 && to === "hub") {
     const parts = [];
@@ -482,7 +546,15 @@ export function arrowLabel(step, from, to, t) {
   if (step === 6 && from === "verifier") return `${t.ok} pass · ${t.bad} blocked`;
   if (step === 6 && to === "pax") return `${plural(t.n, "hold")} released`;
   if (step === 6) return plural(t.n, "seat hold");
-  if (step === 7 && to === "pax") return [c("COMMIT") && `${plural(c("COMMIT"), "group")} booked`, c("RELEASE") && `${c("RELEASE")} released`].filter(Boolean).join(" · ");
+  if (step === 7 && to === "pax")
+    return [
+      c("COMMIT") && `${plural(c("COMMIT"), "group")} booked`,
+      c("PLAN_MODIFIED") && plural(c("PLAN_MODIFIED"), "switch", "switches"),
+      c("REJECT") && plural(c("REJECT"), "refund"),
+      c("RELEASE") && `${c("RELEASE")} released`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   if (step === 7 && to === "human") return `${t.n} need approval`;
   if (step === 7 && from === "human") return plural(t.n, "decision");
   if (step === 7) return plural(t.n, "booking");
@@ -494,7 +566,9 @@ export function noteOf(e) {
   if (e.type === "DISRUPTION_NOTICE") return `${p.flight_id} cancelled`;
   if (e.type === "SEAT_LOSS") return `${p.flight_id} −${p.seats_lost} seats`;
   if (e.type === "AGENT_FAILURE") return "exchange outage";
-  if (e.type === "CALL_FOR_CAPACITY") return `seats for ${p.groups} groups?`;
+  if (e.type === "CALL_FOR_CAPACITY") return p.self_service ? `fresh seats for ${p.self_service}?` : `seats for ${p.groups} groups?`;
+  if (e.type === "PASSENGER_REQUEST")
+    return `${p.pnr}: ${{ options: "other flights?", choose: "switch", refund: "refund", preferences: "new needs" }[p.action] ?? p.action}`;
   if (e.type === "DEMAND_REPORT") return p.short_flights ? `report: ${p.unmet_seats} seats short on ${p.short_flights} flights` : "report: nothing short";
   return null;
 }
