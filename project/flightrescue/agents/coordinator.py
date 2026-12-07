@@ -717,7 +717,7 @@ class RecoveryExchangeCoordinator(Agent):
 
     # ------------------------------------------------------------------ passenger self-service
 
-    PREFERENCE_FIELDS = ("deadline", "accessibility", "keep_together", "overnight_ok", "prefers_refund", "direct_only")
+    PREFERENCE_FIELDS = ("deadline", "accessibility", "keep_together", "overnight_ok", "prefers_refund", "max_connections")
 
     def _supersede_approval(self, pnr: str, reason: str) -> None:
         """A pending controller request for this passenger no longer applies (they chose something else)."""

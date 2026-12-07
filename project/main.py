@@ -178,7 +178,7 @@ def main() -> None:
     r.add_argument("--seat-loss-fraction", type=float, default=0.5, help="share of the rebooked seats each such flight loses")
     r.add_argument("--late-first-legs", type=int, default=0, help="booked first legs announced late after round 1 (missed connections)")
     r.add_argument("--late-minutes", type=int, default=60, help="how late each such flight lands")
-    r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible"], help="passenger flexibility")
+    r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible", "direct_pref"], help="passenger flexibility")
     r.add_argument("--failed-passengers", type=float, default=0.0, help="share of passenger agents that never answer")
     r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])
     r.add_argument("--economy-seat-cap", type=int, default=None, help="max seats on one economy interline partner")

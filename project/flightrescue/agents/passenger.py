@@ -64,10 +64,10 @@ class PassengerCoalitionAgent(Agent):
         g = self.group
         if g.deadline is not None and it.arrival > g.deadline:
             return False, "misses hard arrival deadline"
+        if len(it.flight_ids) - 1 > g.max_connections:
+            return False, "direct flights only" if g.max_connections == 0 else f"at most {g.max_connections} connection"
         if not g.overnight_ok and it.arrival >= OVERNIGHT_CUTOFF:
             return False, "overnight not acceptable"
-        if g.direct_only and len(it.flight_ids) > 1:
-            return False, "wants a direct flight"
         if g.accessibility:
             if len(it.flight_ids) > 2:
                 return False, "assisted travel: at most one connection"

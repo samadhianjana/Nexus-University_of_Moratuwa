@@ -49,7 +49,7 @@ class RunRequest(BaseModel):
     inbound_delay_events: int = Field(0, ge=0, le=3)  # booked first legs announced late after round 1
     inbound_delay_minutes: int = Field(60, ge=10, le=600)
     seat_loss_fraction: float = Field(0.5, ge=0.0, le=1.0)
-    preferences: Literal["mixed", "strict", "flexible"] = "mixed"
+    preferences: Literal["mixed", "strict", "flexible", "direct_pref"] = "mixed"
     priority: Literal["default", "largest_first", "deadline_first", "fifo"] = "default"
     economy_seat_cap: int | None = Field(None, ge=0)
     economy_price_cap: float | None = Field(None, ge=0)
@@ -277,7 +277,7 @@ class Preferences(BaseModel):
     keep_together: bool | None = None
     overnight_ok: bool | None = None
     prefers_refund: bool | None = None
-    direct_only: bool | None = None  # only a direct flight, no change of plane
+    max_connections: int | None = Field(None, ge=0, le=1)  # changes of plane accepted: 0 = direct flights only
     clear_deadline: bool = False  # set to drop an earlier deadline
 
 
@@ -361,7 +361,7 @@ def _booking(sim: Simulation, pnr: str) -> dict:
             "keep_together": g.keep_together,
             "overnight_ok": g.overnight_ok,
             "prefers_refund": g.prefers_refund,
-            "direct_only": g.direct_only,
+            "max_connections": g.max_connections,
         },
         "assignment": None
         if ad is None

@@ -131,7 +131,7 @@ def booking_view(b: dict) -> dict:
             "wheelchair_assistance": b["preferences"]["accessibility"],
             "keep_group_together": b["preferences"]["keep_together"],
             "overnight_ok": b["preferences"]["overnight_ok"],
-            "direct_flights_only": b["preferences"].get("direct_only", False),
+            "direct_only": b["preferences"].get("max_connections", 1) == 0,
         },
     }
 

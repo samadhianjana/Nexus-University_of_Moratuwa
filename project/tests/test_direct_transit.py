@@ -1,4 +1,5 @@
-"""Direct and transit alternatives: how each itinerary is described."""
+"""Gap 5, direct and transit alternatives: both are offered, never more than one stop, and a passenger may ask for
+direct flights only (docs/PROJECT_DETAILS.md, "Direct and transit alternatives")."""
 
 from flightrescue.models import Flight
 from flightrescue.routing import DIRECT, TRANSIT, route_profile
@@ -68,10 +69,39 @@ def test_passenger_who_wants_direct_refuses_a_connection():
     from flightrescue.bus import EventBus
     from flightrescue.models import Itinerary, PassengerGroup
 
-    g = PassengerGroup("P1", 2, "ORD", "SFO", "AA100", 750, direct_only=True)
+    g = PassengerGroup("P1", 2, "ORD", "SFO", "AA100", 750, max_connections=0)
     agent = PassengerCoalitionAgent(g, EventBus("t"))
     assert agent.acceptable(Itinerary("P1", ["AA200"], 870))[0]
-    assert agent.acceptable(Itinerary("P1", ["AA301", "AA302"], 920)) == (False, "wants a direct flight")
+    assert agent.acceptable(Itinerary("P1", ["AA301", "AA302"], 920)) == (False, "direct flights only")
+    g.max_connections = 1  # the default: one change of plane is fine
+    assert agent.acceptable(Itinerary("P1", ["AA301", "AA302"], 920))[0]
+
+
+def test_groups_that_want_direct_flights_never_get_a_connection():
+    from flightrescue.simulation import RunOptions, Simulation
+
+    sim = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
+    for g in sim.scenario.groups.values():
+        g.max_connections = 0
+    sim.run()
+    rebooked = [a for a in sim.coordinator.assignments.values() if a.status == "rebooked"]
+    assert rebooked and all(len(it.flight_ids) == 1 for a in rebooked for it, _ in a.pieces(sim.scenario.groups[a.pnr].size))
+    assert sim.metrics["hard_constraint_violations"] == 0
+
+
+def test_direct_pref_profile_changes_only_the_connection_preference():
+    from flightrescue.data.generator import apply_preferences, direct_only_groups, generate_scenario
+
+    base = generate_scenario(4, 90)
+    sc = apply_preferences(generate_scenario(4, 90), "direct_pref")
+    chosen = direct_only_groups(base)
+    assert chosen and len(chosen) < len(base.groups)
+    for pnr, g in sc.groups.items():
+        assert g.max_connections == (0 if pnr in chosen else 1)
+        assert {**g.to_dict(), "max_connections": 1} == {**base.groups[pnr].to_dict(), "max_connections": 1}
+    top = sorted(g.delay_cost_per_min for g in base.groups.values())[(3 * len(base.groups)) // 4]
+    assert all(pnr in chosen for pnr, g in base.groups.items() if g.delay_cost_per_min >= top)  # business travellers
+    assert all(g.max_connections == 0 for g in apply_preferences(generate_scenario(4, 90), "strict").groups.values())
 
 
 def test_portal_preference_direct_only_leaves_only_direct_options():
@@ -88,9 +118,10 @@ def test_portal_preference_direct_only_leaves_only_direct_options():
             break
         time.sleep(0.1)
     url = f"/api/runs/{run_id}/passengers/PNR0002"
-    assert c.post(f"{url}/preferences", json={"direct_only": True}).json()["preferences"]["direct_only"] is True
+    assert c.post(f"{url}/preferences", json={"max_connections": 0}).json()["preferences"]["max_connections"] == 0
     options = c.get(f"{url}/options?limit=6").json()["options"]
-    assert all(o["route"]["type"] == DIRECT for o in options)
+    assert all(len(o["flight_ids"]) == 1 and o["route"]["type"] == DIRECT for o in options)
+    assert c.post(f"{url}/preferences", json={"max_connections": 2}).status_code == 422  # never more than one stop
 
 
 def test_chatbot_guided_mode_understands_direct_only():
@@ -111,7 +142,7 @@ def test_chatbot_guided_mode_understands_direct_only():
 
     s = Session("s1", "r1", "PNR0002")
     Assistant(Client(), None).chat(s, "I only want a direct flight please")
-    assert Client.prefs.get("direct_only") is True
+    assert Client.prefs.get("max_connections") == 0
 
 
 BOOKING = {
@@ -121,7 +152,7 @@ BOOKING = {
     "dest": "SFO",
     "original_flight": {"flight_id": "AA100", "carrier": "AA", "origin": "ORD", "dest": "SFO", "dep_time": "08:00", "arr_time": "12:30", "cancelled": True},
     "scheduled_arrival_time": "12:30",
-    "preferences": {"deadline_time": None, "accessibility": False, "keep_together": True, "overnight_ok": True, "direct_only": True},
+    "preferences": {"deadline_time": None, "accessibility": False, "keep_together": True, "overnight_ok": True, "max_connections": 0},
     "assignment": None,
 }
 
