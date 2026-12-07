@@ -195,11 +195,22 @@ function chatCard(card) {
   } else if (card.type === "confirm") {
     const what = card.kind === "refund" ? "Cancel your new flight and request a full refund."
       : `Switch to ${card.option.summary}, arriving ${card.option.arrives}.${card.option.needs_check ? " Seats will be held for a quick approval by our operations team." : ""}`;
+    settleOpenConfirmCards("Replaced by a newer request");  // only the latest request can be confirmed
     const yes = el("button", { class: "btn btn-primary btn-small" }, "Confirm");
     const no = el("button", { class: "btn btn-small" }, "Not now");
-    yes.addEventListener("click", async () => { yes.disabled = no.disabled = true; await sendAction(`/session/${state.sid}/confirm`); });
-    no.addEventListener("click", async () => { yes.disabled = no.disabled = true; await sendAction(`/session/${state.sid}/cancel`); });
-    node = el("div", { class: "card" }, el("h4", {}, "Please confirm"), el("div", {}, what), el("div", { class: "row" }, yes, no));
+    const row = el("div", { class: "row" }, yes, no);
+    yes.addEventListener("click", async () => {
+      yes.disabled = no.disabled = true;
+      yes.textContent = "Confirming…";
+      const ok = await sendAction(`/session/${state.sid}/confirm`);
+      settleCard(row, ok ? "✓ Confirmed" : "Not completed");
+    });
+    no.addEventListener("click", async () => {
+      yes.disabled = no.disabled = true;
+      await sendAction(`/session/${state.sid}/cancel`);
+      settleCard(row, "Cancelled");
+    });
+    node = el("div", { class: "card confirm-card" }, el("h4", {}, "Please confirm"), el("div", {}, what), row);
   } else if (card.type === "booking") {
     const b = card.booking;
     const it = b.itinerary;
@@ -218,12 +229,22 @@ function showReply(r) {
   setMode(r.mode);
 }
 
+// A confirm card that has been answered shows the outcome instead of its buttons.
+function settleCard(row, text) {
+  row.replaceChildren(el("span", { class: "settled" }, text));
+}
+function settleOpenConfirmCards(text) {
+  document.querySelectorAll(".confirm-card .row").forEach(r => { if (r.querySelector("button")) settleCard(r, text); });
+}
+
 async function sendAction(path) {
-  try { showReply(await api(path, { method: "POST" })); } catch (e) { chatPush("bot", `Sorry, that didn't work: ${e.message}`); }
+  try { showReply(await api(path, { method: "POST" })); return true; }
+  catch (e) { chatPush("bot", `Sorry, that didn't work: ${e.message}`); return false; }
 }
 
 async function send(text) {
   if (!text) return;
+  settleOpenConfirmCards("Answered in chat");  // a typed reply (e.g. "yes") answers the open card
   chatPush("user", text);
   const typing = chatPush("bot", "Typing…");
   typing.classList.add("typing");

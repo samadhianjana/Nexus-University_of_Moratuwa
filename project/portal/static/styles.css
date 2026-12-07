@@ -176,6 +176,8 @@ a { color: var(--sky); }
 .card .opt { border-top: 1px solid var(--line); padding: 10px 0 4px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .card .opt:first-of-type { border-top: 0; }
 .card .row { display: flex; gap: 8px; margin-top: 10px; }
+.settled { color: var(--ok); font-weight: 600; font-size: .9rem; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { border: 1px solid var(--sky); color: var(--sky); background: #fff; border-radius: 999px; padding: 6px 12px; font-size: .85rem; cursor: pointer; }
 .chip:hover { background: #eaf3fd; }
