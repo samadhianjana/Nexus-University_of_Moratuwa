@@ -45,7 +45,7 @@ def test_options_from_the_api_say_direct_or_transit():
     assert it["route"]["stops"] == len(it["flight_ids"]) - 1
 
 
-def test_direct_only_policy_never_books_a_connection():
+def test_direct_only_system_setting_never_books_a_connection():
     import pytest
 
     from flightrescue.config import ProtocolConfig
@@ -54,14 +54,42 @@ def test_direct_only_policy_never_books_a_connection():
 
     both = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
     both.run()
-    direct = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(routing="direct")))
+    direct = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(max_connections=0)))
     direct.run()
     assert direct.metrics["passengers_transit"] == 0 and direct.metrics["connections"] == 0
     assert all(len(a.itinerary.flight_ids) == 1 for a in direct.coordinator.assignments.values() if a.itinerary)
     assert both.metrics["passengers_transit"] > 0  # with both, some passengers do connect on this seed
     assert direct.metrics["hard_constraint_violations"] == 0
+    assert (max_legs(0), max_legs(1)) == (1, 2)
     with pytest.raises(ValueError):
-        max_legs("two-stop")
+        max_legs(2)  # never two stops
+
+
+def test_verifier_rejects_two_stops():
+    from flightrescue.models import Itinerary, PassengerGroup
+    from flightrescue.verifier import ConstraintVerifier
+
+    flights = {**FLIGHTS, "AA304": Flight("AA304", "AA", "SFO", "LAX", 980, 1060, 160, 100)}
+    verifier = ConstraintVerifier(flights, {}, {})
+    g = PassengerGroup("P1", 1, "ORD", "LAX", "AA100", 1000)
+    rules = [v.rule for v in verifier.check_itinerary(g, Itinerary("P1", ["AA301", "AA302", "AA304"], 1060), "AA", 0, set())]
+    assert "max_connections" in rules
+    assert not verifier.check_itinerary(g, Itinerary("P1", ["AA301", "AA302"], 920), "AA", 0, set())
+
+
+def test_baselines_follow_the_same_one_stop_rule():
+    from flightrescue.baselines.common import Planner
+    from flightrescue.data.generator import generate_scenario
+
+    sc = generate_scenario(1, 90, high_load=True)
+    planner = Planner(sc)
+
+    def lengths():
+        return {len(it.flight_ids) for g in sc.groups.values() for it in planner.options(g)}
+
+    assert lengths() == {1, 2}
+    planner.max_connections = 0
+    assert lengths() == {1}
 
 
 def test_passenger_who_wants_direct_refuses_a_connection():

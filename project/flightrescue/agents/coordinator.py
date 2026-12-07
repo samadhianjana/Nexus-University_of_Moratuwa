@@ -116,7 +116,7 @@ class RecoveryExchangeCoordinator(Agent):
             legs_list = [
                 legs
                 for legs in candidate_itineraries(
-                    graph, g.origin, g.dest, not_before, self._connection_ok, max_legs(self.protocol.routing)
+                    graph, g.origin, g.dest, not_before, self._connection_ok, max_legs(self.protocol.max_connections)
                 )
                 if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
@@ -767,7 +767,7 @@ class RecoveryExchangeCoordinator(Agent):
         legs_list = [
             legs
             for legs in candidate_itineraries(
-                graph, group.origin, group.dest, self._not_before, self._connection_ok, max_legs(self.protocol.routing)
+                graph, group.origin, group.dest, self._not_before, self._connection_ok, max_legs(self.protocol.max_connections)
             )
             if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             and [f.flight_id for f in legs] != current_flights

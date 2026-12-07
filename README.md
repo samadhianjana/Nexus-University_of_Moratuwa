@@ -129,7 +129,7 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--outage-minutes M` | The exchange is down for M minutes when the disruption hits; another party takes over after 2 minutes |
 | `--market-sales R` | Other customers buy a share R of each flight's capacity per minute during the negotiation (e.g. 0.002) |
 | `--matching greedy` | Match groups to seats in priority order instead of one CP-SAT assignment per round |
-| `--routing direct` | Offer direct flights only, instead of direct and one-stop transit flights |
+| `--max-connections 0` | Offer direct flights only, instead of direct and one-stop transit flights (never more than one stop) |
 | `--no-safe-connections` | Rank connections by number only, without preferring ones with time to spare over tight ones |
 | `--max-layover 240` | Never wait longer than this many minutes at a hub (default: no limit) |
 | `--late-first-legs 2 --late-minutes 60` | After round 1, two booked first legs land 60 min late; broken connections are replanned |

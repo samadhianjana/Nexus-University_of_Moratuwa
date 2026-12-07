@@ -79,7 +79,7 @@ def cmd_simulate(args: argparse.Namespace) -> None:
                 economy_price_cap=args.economy_price_cap,
                 background_sales_per_minute=args.market_sales,
                 matching=args.matching,
-                routing=args.routing,
+                max_connections=args.max_connections,
                 safe_connections=not args.no_safe_connections,
                 max_layover_minutes=args.max_layover,
                 reserve_release=not args.no_reserve_release,
@@ -188,10 +188,11 @@ def main() -> None:
     r.add_argument("--market-sales", type=float, default=0.0, help="share of capacity other customers buy per minute meanwhile")
     r.add_argument("--matching", choices=["optimal", "greedy"], default="optimal", help="how each round matches groups to seats")
     r.add_argument(
-        "--routing",
-        choices=["both", "direct"],
-        default="both",
-        help="alternatives offered: direct and one-stop transit flights (both), or direct flights only",
+        "--max-connections",
+        type=int,
+        choices=[0, 1],
+        default=1,
+        help="changes of plane offered: 1 = direct and one-stop transit flights, 0 = direct flights only",
     )
     r.add_argument(
         "--no-safe-connections",

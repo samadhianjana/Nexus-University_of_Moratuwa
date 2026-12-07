@@ -24,7 +24,7 @@ const INITIAL = {
   outage_minutes: 0,
   market_sales_pct: 0,
   matching: "optimal",
-  routing: "both",
+  max_connections: 1,
   safe_connections: true,
   reserve_release: true,
   demand_feedback: false,
@@ -95,7 +95,7 @@ export default function ScenarioControls({ onStart, error }) {
         outage_minutes: Number(form.outage_minutes),
         background_sales_per_minute: Number(form.market_sales_pct) / 100,
         matching: form.matching,
-        routing: form.routing,
+        max_connections: Number(form.max_connections),
         safe_connections: form.safe_connections,
         reserve_release: form.reserve_release,
         demand_feedback: form.demand_feedback,
@@ -242,13 +242,13 @@ export default function ScenarioControls({ onStart, error }) {
             </select>
           </Field>
           <Field label="Alternatives offered" hint="Transit means one change of plane at a hub, with at least the hub's minimum connection time">
-            <select value={form.routing} onChange={set("routing")}>
-              <option value="both">Direct and transit (one stop)</option>
-              <option value="direct">Direct flights only</option>
+            <select value={form.max_connections} onChange={set("max_connections")}>
+              <option value={1}>Direct and transit (one stop)</option>
+              <option value={0}>Direct flights only</option>
             </select>
           </Field>
           <label className="check">
-            <input type="checkbox" checked={form.safe_connections} onChange={set("safe_connections")} disabled={form.routing === "direct"} />
+            <input type="checkbox" checked={form.safe_connections} onChange={set("safe_connections")} disabled={Number(form.max_connections) === 0} />
             Prefer connections with time to spare over tight ones
           </label>
           <Field label="Who picks seats first">

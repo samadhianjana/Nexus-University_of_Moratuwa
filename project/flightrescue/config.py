@@ -75,10 +75,10 @@ class ProtocolConfig:
     # How the exchange matches groups to offered seats each round. "optimal": one CP-SAT assignment over every
     # group's bids and the seats offered (best J(R) for the round); "greedy": priority order, first fit.
     matching: str = "optimal"
-    # Which alternatives the exchange considers (see routing.py). "both": direct flights and one-stop transit
-    # itineraries, ranked together so a direct flight wins unless a connection gets the passenger there clearly
-    # sooner or no direct seat is left. "direct": direct flights only (fewer options, no missed-connection risk).
-    routing: str = "both"
+    # Changes of plane the exchange offers (see routing.py). 1: direct flights and one-stop transit itineraries,
+    # ranked together so a direct flight wins unless a connection gets the passenger there clearly sooner or no
+    # direct seat is left. 0: direct flights only (fewer options, no missed-connection risk). Never more than 1.
+    max_connections: int = 1
     # Safer connections: a change of plane within 30 min of the hub's minimum connection time ("tight") counts as
     # one more connection in the passenger's ranking and in J(R), so a safer one wins when arrivals are close.
     # Measured on 10 seeds x 6 scenarios: tight connections roughly halve, recovery and delay unchanged.

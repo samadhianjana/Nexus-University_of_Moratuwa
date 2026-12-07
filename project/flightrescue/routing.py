@@ -3,7 +3,12 @@
 The exchange offers both kinds of alternative:
 
 * direct: one flight from the passenger's origin to their destination;
-* transit: two flights with one change of plane at a hub (never more than one stop).
+* transit: two flights with one change of plane at a hub (never more than one stop: MAX_CONNECTIONS, a system
+  rule the verifier enforces). ProtocolConfig.max_connections = 0 offers direct flights only, and a passenger
+  can ask for direct flights only (PassengerGroup.max_connections = 0).
+
+Direct is preferred: each connection costs the passenger agent CONNECTION_PENALTY minutes of utility and J(R)
+connection_risk, so a one-stop itinerary wins only when it arrives clearly earlier or no direct seat is left.
 
 Every connection must meet the hub's minimum connection time (the airport agent's rule, re-checked by the
 verifier). A connection within TIGHT_MARGIN_MINUTES of that minimum is marked "tight": legal, but a late
@@ -21,14 +26,14 @@ DIRECT = "direct"
 TRANSIT = "transit"
 TIGHT_MARGIN_MINUTES = 30  # a connection this close to the minimum connection time is "tight"
 LONG_WAIT_MINUTES = 240  # a wait at the hub longer than this is labelled "long wait"
-ROUTING_POLICIES = ("both", "direct")  # ProtocolConfig.routing
+MAX_CONNECTIONS = 1  # system rule: never more than one change of plane
 
 
-def max_legs(policy: str) -> int:
-    """Flights per itinerary under a routing policy: 1 for direct only, 2 (one stop) for both."""
-    if policy not in ROUTING_POLICIES:
-        raise ValueError(f"unknown routing policy {policy!r}; use one of {ROUTING_POLICIES}")
-    return 1 if policy == "direct" else 2
+def max_legs(max_connections: int) -> int:
+    """Flights per itinerary when at most `max_connections` changes of plane are allowed (0 or 1)."""
+    if not 0 <= max_connections <= MAX_CONNECTIONS:
+        raise ValueError(f"max_connections must be 0 or {MAX_CONNECTIONS}, not {max_connections!r}")
+    return max_connections + 1
 
 
 def route_profile(

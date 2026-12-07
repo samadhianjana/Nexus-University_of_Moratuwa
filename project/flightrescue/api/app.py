@@ -59,7 +59,7 @@ class RunRequest(BaseModel):
     outage_minutes: int = Field(0, ge=0, le=120)  # the coordinator is down when the disruption hits
     background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
     matching: Literal["optimal", "greedy"] = "optimal"
-    routing: Literal["both", "direct"] = "both"  # direct and one-stop alternatives, or direct flights only
+    max_connections: int = Field(1, ge=0, le=1)  # 1: direct and one-stop alternatives; 0: direct flights only
     safe_connections: bool = True  # prefer connections with time to spare over tight ones
     max_layover_minutes: int | None = Field(None, ge=60, le=24 * 60)  # optional limit on the wait at the hub
     reserve_release: bool = True
@@ -139,7 +139,7 @@ def start_run(req: RunRequest) -> dict:
                     message_delay_seconds=req.message_delay_seconds,
                     background_sales_per_minute=req.background_sales_per_minute,
                     matching=req.matching,
-                    routing=req.routing,
+                    max_connections=req.max_connections,
                     safe_connections=req.safe_connections,
                     max_layover_minutes=req.max_layover_minutes,
                     reserve_release=req.reserve_release,
