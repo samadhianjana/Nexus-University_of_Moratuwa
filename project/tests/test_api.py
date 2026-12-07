@@ -266,3 +266,15 @@ def test_run_accepts_partner_policies_and_a_ledger():
     assert "passengers_stranded_by_refusal" in body["metrics"]
     assert client.post("/api/runs", json={"airline_policies": {"UA": "maybe"}}).status_code == 422
     assert client.post("/api/runs", json={"interline_ledger": {"UA": 3}}).status_code == 400
+
+
+def test_airline_policy_change_renegotiates_refused_groups():
+    run_id = client.post(
+        "/api/runs", json={"seed": 42, "high_load": True, "cancellations": 2, "airline_policies": {"UA": "refuse"}}
+    ).json()["run_id"]
+    assert _wait(run_id)["metrics"]["passengers_stranded_by_refusal"] > 0
+    r = client.post(f"/api/runs/{run_id}/airlines/UA/policy", json={"policy": "accept"})
+    assert r.status_code == 200 and r.json()["renegotiated"]
+    assert r.json()["passengers_rescued_second_chance"] > 0
+    assert client.post(f"/api/runs/{run_id}/airlines/UA/policy", json={"policy": "maybe"}).status_code == 422
+    assert client.post(f"/api/runs/{run_id}/airlines/XX/policy", json={"policy": "accept"}).status_code == 400

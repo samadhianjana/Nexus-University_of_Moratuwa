@@ -281,6 +281,29 @@ def modify(run_id: str, approval_id: str, m: Modification) -> dict:
     return {"ok": True, "message": message}
 
 
+class PolicyChange(BaseModel):
+    policy: Literal["accept", "own_first", "refuse"]
+
+
+@app.post("/api/runs/{run_id}/airlines/{carrier}/policy")
+def change_airline_policy(run_id: str, carrier: str, p: PolicyChange) -> dict:
+    """Gap 3: an airline changes its own partner policy during a live run. Groups it refused are renegotiated
+    at once (second chance); the result shows how many."""
+    sim = _get_run(run_id)
+    if sim.status != "finished":
+        raise HTTPException(409, "the recovery is still running")
+    try:
+        retried = sim.set_airline_policy(carrier.upper(), p.policy)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "ok": True,
+        "renegotiated": retried,
+        "passengers_rescued_second_chance": sim.metrics.get("passengers_rescued_second_chance", 0),
+        "metrics": sim.metrics,
+    }
+
+
 # ---------------------------------------------------------------------- passenger self-service
 # Used by the airline portal (project/portal), a separate service. Each call acts for one booking (PNR) of a
 # live run, through the same protocol as the negotiation: fresh airline offers, the passenger agent's own

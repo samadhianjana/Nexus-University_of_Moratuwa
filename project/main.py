@@ -123,6 +123,14 @@ def cmd_simulate(args: argparse.Namespace) -> None:
     metrics = sim.run()
     print(f"run {sim.run_id} (trace: runs/{sim.run_id}.jsonl)")
     print(json.dumps(metrics, indent=2))
+    for carrier, policy in parse_pairs(args.then_policy).items():  # an airline changes its mind after the run
+        retried = sim.set_airline_policy(carrier, policy)
+        m = sim.metrics
+        print(
+            f"{carrier} switches to {policy}: {len(retried)} refused groups renegotiated, "
+            f"{m['passengers_rescued_second_chance']} of {m['passengers_second_chance']} passengers rescued; "
+            f"recovered {metrics['recovered_pct']}% -> {m['recovered_pct']}%"
+        )
 
 
 def cmd_benchmark(args: argparse.Namespace) -> None:
@@ -269,6 +277,7 @@ def main() -> None:
     r.add_argument("--recovery-flights", type=int, default=1, help="recovery flights each carrier adds when the weather clears")
     r.add_argument("--airline-policy", default=None, help="partner policies, e.g. UA=refuse,WN=own_first (default accept)")
     r.add_argument("--ledger", default=None, help="seats owed from earlier disruptions, e.g. 'UA->AA=40' (UA owes AA)")
+    r.add_argument("--then-policy", default=None, help="after the run an airline changes its mind, e.g. UA=accept: the groups it refused get a second chance")
     r.set_defaults(func=cmd_simulate)
 
     rf = sub.add_parser("refusal", help="Gap 3 study: partner refusals with and without the reciprocity ledger")

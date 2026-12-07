@@ -41,6 +41,7 @@ const KIND_OF_TYPE = {
   WAITLISTED: "reject",
   CAPACITY_ADDED: "offer",
   PARTNER_REFUSAL: "reject",
+  RENEGOTIATION: "call",
 };
 
 export const kindOf = (e) => KIND_OF_TYPE[e.type] || "call";
@@ -121,6 +122,7 @@ export function stepOf(e) {
       return e.sender === "simulator" ? 1 : 3;
     case "CALL_FOR_CAPACITY":
     case "DEMAND_REPORT":
+    case "RENEGOTIATION":
       return 2;
     case "OFFER_REJECTED":
     case "PARTNER_REFUSAL":
@@ -203,6 +205,7 @@ export function legsOf(e) {
     case "AGENT_FAILURE":
       return e.sender === "simulator" ? [leg("ops", "hub")] : [leg(p.agent, "hub")];
     case "CALL_FOR_CAPACITY":
+    case "RENEGOTIATION":
       return [leg("hub", "airlines")];
     case "DEMAND_REPORT":
     case "OFFER_REJECTED":
@@ -506,6 +509,10 @@ export function narrate(e) {
     }
     case "OFFER_REJECTED":
       return `The exchange refuses Airline ${p.carrier}'s offer on ${p.flight_id}: ${p.reason}.`;
+    case "RENEGOTIATION":
+      return `Second chance: ${p.groups} group${p.groups === 1 ? "" : "s"} (${p.passengers} passengers) stranded by a refusal are renegotiated, because ${(p.carriers || []).join(", ")} now ${
+        (p.carriers || []).length === 1 ? "owes" : "owe"
+      } partners seats or changed policy.`;
     case "PARTNER_REFUSAL":
       return `Airline ${p.carrier} keeps ${p.withheld} seat${p.withheld === 1 ? "" : "s"} on ${p.flight_id} for its own passengers (${
         { policy: "it does not take other airlines' passengers", own_first: "own passengers first", below_premium: "partners only at a premium price" }[p.reason] ?? p.reason

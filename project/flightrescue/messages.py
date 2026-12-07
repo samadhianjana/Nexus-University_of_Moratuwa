@@ -34,6 +34,7 @@ class MessageType(str, Enum):
     OFFER_REJECTED = "OFFER_REJECTED"  # the exchange refused an offer that breaks the offer contract
     PASSENGER_REQUEST = "PASSENGER_REQUEST"  # a passenger acted through self-service (airline portal or chatbot)
     PARTNER_REFUSAL = "PARTNER_REFUSAL"  # an airline kept requested seats from other carriers' passengers
+    RENEGOTIATION = "RENEGOTIATION"  # groups stranded by a refusal get another negotiation (second chance)
     RUN_STARTED = "RUN_STARTED"
     RUN_FINISHED = "RUN_FINISHED"
     WAITLISTED = "WAITLISTED"  # no seat fits yet: the group waits for new capacity instead of being stranded

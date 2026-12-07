@@ -74,6 +74,10 @@ class RecoveryExchangeCoordinator(Agent):
         # This run's booked partner seats are added on top (`ledger()`); an airline that owes seats may not refuse.
         self.prior_ledger: dict[str, int] = {}
         self.offers_breaking_reciprocity = 0
+        # Second chance: what the refusing airlines looked like when each group was stranded by a refusal
+        # (carrier, policy, seats owed), and the groups renegotiated since.
+        self._refusal_state: dict[str, tuple] = {}
+        self.second_chance_pnrs: set[str] = set()
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
         self._partial: dict[str, list[Itinerary]] = {}  # this round's itineraries too small for the whole group
@@ -122,6 +126,7 @@ class RecoveryExchangeCoordinator(Agent):
             note = "passenger agent unreachable" if unreachable else "no feasible offer within round limit"
             if not unreachable and self.partner_blocked.get(pnr):
                 note = "partner refused: " + ", ".join(sorted(self.partner_blocked[pnr]))
+                self._refusal_state[pnr] = self._refusers_now(pnr)
             self.assignments[pnr] = Assignment(pnr, "stranded", note=note)
 
     WAITLIST_NOTE = "no seats yet: waiting for capacity after the weather"
@@ -499,6 +504,61 @@ class RecoveryExchangeCoordinator(Agent):
                 if used + group.size > cap_seats:
                     return f"economy seat cap: {carrier} {used}+{group.size} > {cap_seats}"
         return ""
+
+    # ------------------------------------------------------------------ second chance after a refusal
+
+    _OPENNESS = {"refuse": 0, "own_first": 1, "accept": 2}
+
+    def _refusers_now(self, pnr: str) -> tuple:
+        """(carrier, partner policy, seats it owes partners) for each airline that refused this group."""
+        ledger = self.ledger()
+        return tuple(
+            (c, self.airlines[c].partner_policy, sum(self.debts(c, ledger).values()))
+            for c in sorted(self.partner_blocked.get(pnr, ()))
+            if c in self.airlines
+        )
+
+    def _reopened(self, before: tuple, now: tuple) -> list[str]:
+        """Airlines that refused a group and have become more open since: they owe partners more seats than
+        when the group was stranded, or their policy is softer."""
+        old = {c: (pol, owed) for c, pol, owed in before}
+        return [
+            c
+            for c, pol, owed in now
+            if c in old and (owed > old[c][1] or self._OPENNESS.get(pol, 2) > self._OPENNESS.get(old[c][0], 2))
+        ]
+
+    def second_chance(self) -> list[str]:
+        """A refusal is not final. Groups left stranded by a partner refusal are renegotiated, through the normal
+        protocol, once an airline that refused them has become more open: it now owes partners seats (the ledger
+        changed, e.g. after the controller approved its own passengers' partner seats) or it softened its policy.
+        A group is retried only when something changed, so the same refusal never loops. Sends RENEGOTIATION.
+        Returns the PNRs renegotiated."""
+        retry, why = [], set()
+        for pnr, a in sorted(self.assignments.items()):
+            if a.status != "stranded" or pnr not in self._refusal_state:
+                continue
+            opened = self._reopened(self._refusal_state[pnr], self._refusers_now(pnr))
+            if opened:
+                retry.append(pnr)
+                why |= set(opened)
+        if not retry:
+            return []
+        self.send(
+            MessageType.RENEGOTIATION,
+            {
+                "groups": len(retry),
+                "passengers": sum(self.passengers[p].group.size for p in retry),
+                "carriers": sorted(why),
+                "reason": "an airline that refused them now owes partners seats or changed its policy",
+            },
+        )
+        for pnr in retry:
+            del self.assignments[pnr]
+            self._refusal_state.pop(pnr, None)
+            self.second_chance_pnrs.add(pnr)
+        self.recover(retry, self._not_before)
+        return retry
 
     def ledger(self) -> dict[str, int]:
         """Seats each carrier's passengers have taken on each partner: the prior ledger plus this run's bookings."""

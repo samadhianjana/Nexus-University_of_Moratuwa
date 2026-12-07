@@ -274,3 +274,37 @@ def test_learning_run_records_choices_and_rewards(tmp_path):
     assert all(set(h["airlines"]) == set(CARRIERS) for h in r["history"])
     paths = save({"with_ledger": r, "without_ledger": r}, tmp_path)
     assert all(p.exists() for p in paths)
+
+
+# ---------------------------------------------------------------- second chance after a refusal
+
+
+def test_airline_changing_its_mind_gives_refused_groups_a_second_chance():
+    sim = _sim(seed=42, high_load=True, cancellations=2, airline_policies={"UA": "refuse"})
+    before = sim.metrics["passengers_stranded_by_refusal"]
+    assert before > 0 and sim.metrics["passengers_second_chance"] == 0
+    assert sim.coordinator.second_chance() == []  # nothing changed yet: no retry, no loop
+    retried = sim.set_airline_policy("UA", "accept")
+    assert retried
+    m = sim.metrics
+    assert m["passengers_second_chance"] == before
+    assert 0 < m["passengers_rescued_second_chance"] <= before
+    assert m["passengers_stranded_by_refusal"] == before - m["passengers_rescued_second_chance"]
+    assert m["hard_constraint_violations"] == 0
+    assert any(e.type == MessageType.RENEGOTIATION for e in sim.bus.events_since(0))
+    assert sim.coordinator.second_chance() == []  # each change is used once
+
+
+def test_a_stricter_policy_gives_no_second_chance():
+    sim = _sim(seed=42, high_load=True, cancellations=2, airline_policies={"UA": "own_first"})
+    assert sim.set_airline_policy("UA", "refuse") == []
+    with pytest.raises(ValueError):
+        sim.set_airline_policy("UA", "sometimes")
+
+
+def test_new_debt_after_approvals_reopens_refused_groups():
+    sim = _sim(seed=2, hub_cancellations=3, high_load=True, airline_policies={"UA": "refuse"})
+    assert sim.metrics["passengers_stranded_by_refusal"] > 0 and sim.metrics["passengers_second_chance"] == 0
+    sim.resolve_approvals(True)  # UA's own passengers' partner seats are booked: UA now owes partners
+    assert sim.metrics["passengers_second_chance"] > 0
+    assert sim.metrics["hard_constraint_violations"] == 0
