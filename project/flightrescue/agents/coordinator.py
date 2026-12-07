@@ -16,6 +16,7 @@ from ortools.sat.python import cp_model
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
 from ..graph import build_flight_graph, candidate_itineraries
+from ..routing import TIGHT_MARGIN_MINUTES, max_legs, route_label
 from ..holds import HoldStore
 from ..human import ApprovalQueue
 from ..messages import MessageType
@@ -78,6 +79,9 @@ class RecoveryExchangeCoordinator(Agent):
         self.demand_reports = 0  # demand reports sent
         self.offers_rejected = 0  # offers refused for breaking the offer contract
         self._offer_versions: dict[str, int] = {}  # newest offer version seen per airline
+        # Self-service: a passenger's booking kept (assignment, committed hold) while the new plan they chose waits
+        # for the controller. It is given back to the airline only once the new plan is committed.
+        self._kept: dict[str, tuple[Assignment, str]] = {}
         # Hooks the simulator uses to inject events during negotiation.
         self.on_round_start: Callable[[int], None] | None = None
         self.on_round_end: Callable[[int], list[str]] | None = None  # returns PNRs whose plan was lost
@@ -125,7 +129,9 @@ class RecoveryExchangeCoordinator(Agent):
             g = self.passengers[pnr].group
             legs_list = [
                 legs
-                for legs in candidate_itineraries(graph, g.origin, g.dest, not_before, self.airport.connection_ok)
+                for legs in candidate_itineraries(
+                    graph, g.origin, g.dest, not_before, self._connection_ok, max_legs(self.protocol.max_connections)
+                )
                 if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
             candidates[pnr] = legs_list
@@ -161,6 +167,7 @@ class RecoveryExchangeCoordinator(Agent):
                             arrival=legs[-1].arr,
                             carriers=[f.carrier for f in legs],
                             price=sum(offers[f.flight_id].transfer_price for f in legs),
+                            tight_connections=self._tight(legs),
                         )
                     )
             # itineraries with some, but not enough, seats offered: only a split could use them
@@ -171,6 +178,7 @@ class RecoveryExchangeCoordinator(Agent):
                     arrival=legs[-1].arr,
                     carriers=[f.carrier for f in legs],
                     price=sum(offers[f.flight_id].transfer_price for f in legs),
+                    tight_connections=self._tight(legs),
                 )
                 for legs in candidates[pnr]
                 if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
@@ -207,7 +215,13 @@ class RecoveryExchangeCoordinator(Agent):
         taken = {tuple(it.flight_ids) for it in offered}
         silent = {c for c, a in self.airlines.items() if a.agent_id in self._suspected}  # not answering: no use asking
         return [
-            Itinerary(pnr=pnr, flight_ids=[f.flight_id for f in legs], arrival=legs[-1].arr, carriers=[f.carrier for f in legs])
+            Itinerary(
+                pnr=pnr,
+                flight_ids=[f.flight_id for f in legs],
+                arrival=legs[-1].arr,
+                carriers=[f.carrier for f in legs],
+                tight_connections=self._tight(legs),
+            )
             for legs in candidates
             if tuple(f.flight_id for f in legs) not in taken
             and not any(f.carrier in silent for f in legs)
@@ -341,6 +355,19 @@ class RecoveryExchangeCoordinator(Agent):
             self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
             accepted.append(o)
         return accepted
+
+    def _connection_ok(self, inbound: Flight, outbound: Flight) -> bool:
+        """The airport's rules (minimum connection time, curfews, slots) and the optional limit on the wait at the hub."""
+        if not self.airport.connection_ok(inbound, outbound):
+            return False
+        cap = self.protocol.max_layover_minutes
+        return cap is None or outbound.dep - inbound.arr <= cap
+
+    def _tight(self, legs: list[Flight]) -> int:
+        """Changes of plane within TIGHT_MARGIN_MINUTES of the hub's minimum connection time (0 without safe connections)."""
+        if not self.protocol.safe_connections:
+            return 0
+        return sum(b.dep - a.arr < self.airport.mct(a.dest) + TIGHT_MARGIN_MINUTES for a, b in zip(legs, legs[1:]))
 
     def _interline_ok(self, carrier: str, original: str | None = None) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
@@ -500,7 +527,10 @@ class RecoveryExchangeCoordinator(Agent):
             if blocked:
                 self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": blocked})
                 continue
-            self.send(MessageType.PROVISIONAL_MATCH, {"pnr": pnr, "flights": it.flight_ids, "price": it.price})
+            self.send(
+                MessageType.PROVISIONAL_MATCH,
+                {"pnr": pnr, "flights": it.flight_ids, "price": it.price, "route": route_label(it.flight_ids, self.flights)},
+            )
             needs_approval = it.price * group.size > self.protocol.human_approval_cost_threshold
             ttl = APPROVAL_HOLD_TTL if needs_approval else self.protocol.hold_ttl_seconds
             hold_id = self.holds.try_hold(pnr, [(fid, group.size) for fid in it.flight_ids], ttl)
@@ -538,7 +568,10 @@ class RecoveryExchangeCoordinator(Agent):
                 self._use_offer(it, group.size)
                 self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay)
                 self._hold_by_pnr[pnr] = hold_id
-                self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+                self.send(
+                    MessageType.COMMIT,
+                    {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+                )
                 return True
             self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "hold expired before commit"})
         if self.protocol.group_splitting and group.size > 1:
@@ -607,13 +640,21 @@ class RecoveryExchangeCoordinator(Agent):
         a = self.assignments.get(req.pnr)
         if approve and req.hold_id and self.holds.commit(req.hold_id):
             a.status = "rebooked"
-            self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": req.hold_id, "approved_by": controller})
+            routes = [route_label(it.flight_ids, self.flights) for it, _ in a.pieces(self.passengers[req.pnr].group.size)]
+            self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": req.hold_id, "approved_by": controller, "route": "; ".join(routes)})
+            self._drop_kept(req.pnr, "replaced by the approved plan")
         else:
             if req.hold_id:
                 self.holds.release(req.hold_id)
-            a.status = "stranded"
-            a.note = "rejected by controller" if not approve else "hold expired"
-            self.send(MessageType.RELEASE, {"pnr": req.pnr, "hold_id": req.hold_id, "reason": a.note})
+            reason = "rejected by controller" if not approve else "hold expired"
+            kept = self._kept.pop(req.pnr, None)
+            if kept:  # the passenger's own choice was refused: they keep the booking they had
+                self.assignments[req.pnr], self._hold_by_pnr[req.pnr] = kept
+                reason += "; current booking kept"
+            else:
+                a.status = "stranded"
+                a.note = reason
+            self.send(MessageType.RELEASE, {"pnr": req.pnr, "hold_id": req.hold_id, "reason": reason})
         self.send(MessageType.HUMAN_DECISION, req.to_dict())
         return True
 
@@ -633,7 +674,10 @@ class RecoveryExchangeCoordinator(Agent):
                 self.passengers_replanned += self.passengers[pnr].group.size
             hold_id = self._hold_by_pnr.pop(pnr, None)
             if hold_id:
-                self.holds.release(hold_id)  # no-op if the seats were already released
+                self.holds.cancel(hold_id)  # held or booked seats go back; no-op if already released
+            kept = self._kept.pop(pnr, None)
+            if kept:
+                self.holds.cancel(kept[1])
 
     def modify(
         self, approval_id: str, flight_ids: list[str], controller: str = "occ", note: str = ""
@@ -686,14 +730,18 @@ class RecoveryExchangeCoordinator(Agent):
         req.hold_id = hold_id
         self.assignments[req.pnr] = Assignment(req.pnr, "rebooked", it, delay, note=f"modified by {controller}")
         self._hold_by_pnr[req.pnr] = hold_id
+        self._drop_kept(req.pnr, "replaced by the controller's plan")
         self.send(MessageType.PLAN_MODIFIED, {"pnr": req.pnr, "from": old_flights, "to": it.flight_ids, "by": controller})
-        self.send(MessageType.COMMIT, {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        self.send(
+            MessageType.COMMIT,
+            {"pnr": req.pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+        )
         self.send(MessageType.HUMAN_DECISION, req.to_dict())
         return True, "plan modified and committed"
 
     # ------------------------------------------------------------------ passenger self-service
 
-    PREFERENCE_FIELDS = ("deadline", "accessibility", "keep_together", "overnight_ok", "prefers_refund")
+    PREFERENCE_FIELDS = ("deadline", "accessibility", "keep_together", "overnight_ok", "prefers_refund", "max_connections")
 
     def _supersede_approval(self, pnr: str, reason: str) -> None:
         """A pending controller request for this passenger no longer applies (they chose something else)."""
@@ -709,6 +757,13 @@ class RecoveryExchangeCoordinator(Agent):
         if hold_id:
             self.holds.cancel(hold_id)
             self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "passenger changed plan"})
+
+    def _drop_kept(self, pnr: str, reason: str) -> None:
+        """Give back the booking kept while the passenger's new choice waited for approval."""
+        kept = self._kept.pop(pnr, None)
+        if kept:
+            self.holds.cancel(kept[1])
+            self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": kept[1], "reason": reason})
 
     def update_preferences(self, pnr: str, changes: dict[str, Any]) -> dict:
         """The passenger states (or corrects) their needs through self-service. Only the passenger agent keeps
@@ -735,7 +790,9 @@ class RecoveryExchangeCoordinator(Agent):
         graph = build_flight_graph(self.flights.values())
         legs_list = [
             legs
-            for legs in candidate_itineraries(graph, group.origin, group.dest, self._not_before, self.airport.connection_ok)
+            for legs in candidate_itineraries(
+                graph, group.origin, group.dest, self._not_before, self._connection_ok, max_legs(self.protocol.max_connections)
+            )
             if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             and [f.flight_id for f in legs] != current_flights
         ]
@@ -760,6 +817,7 @@ class RecoveryExchangeCoordinator(Agent):
                 arrival=legs[-1].arr,
                 carriers=[f.carrier for f in legs],
                 price=round(sum(offers[f.flight_id].transfer_price for f in legs), 2),
+                tight_connections=self._tight(legs),
             )
             for legs in legs_list
             if all(f.flight_id in offers and offers[f.flight_id].seats >= group.size for f in legs)
@@ -824,13 +882,23 @@ class RecoveryExchangeCoordinator(Agent):
         old_flights = old.itinerary.flight_ids if old and old.itinerary else []
         if needs_approval:
             self._supersede_approval(pnr, "superseded: passenger chose another plan")
-            self._cancel_current(pnr)
+            if pnr not in self._kept and old and old.status == "rebooked" and pnr in self._hold_by_pnr:
+                # Keep the current booking until the controller decides: a refusal must not strand the passenger.
+                self._kept[pnr] = (old, self._hold_by_pnr.pop(pnr))
+            else:
+                self._cancel_current(pnr)  # an earlier choice still waiting for approval, or nothing booked
+            kept = self._kept.get(pnr)
             req = self.approvals.add(
                 pnr,
                 reason=f"passenger choice costs {it.price * group.size:.0f}, over the threshold",
                 options=[it.to_dict()],
                 hold_id=hold_id,
-                context={"size": group.size, "delay_minutes": delay, "by": actor},
+                context={
+                    "size": group.size,
+                    "delay_minutes": delay,
+                    "by": actor,
+                    "keeps_if_rejected": kept[0].itinerary.flight_ids if kept and kept[0].itinerary else None,
+                },
             )
             self.assignments[pnr] = Assignment(pnr, "pending_approval", it, delay, note=req.approval_id)
             self._hold_by_pnr[pnr] = hold_id
@@ -841,10 +909,14 @@ class RecoveryExchangeCoordinator(Agent):
             return False, "hold expired before commit"
         self._supersede_approval(pnr, "superseded: passenger chose another plan")
         self._cancel_current(pnr)
+        self._drop_kept(pnr, "passenger chose another plan")
         self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay, note=f"chosen by {actor}")
         self._hold_by_pnr[pnr] = hold_id
         self.send(MessageType.PLAN_MODIFIED, {"pnr": pnr, "from": old_flights, "to": it.flight_ids, "by": actor})
-        self.send(MessageType.COMMIT, {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay})
+        self.send(
+            MessageType.COMMIT,
+            {"pnr": pnr, "hold_id": hold_id, "flights": it.flight_ids, "delay": delay, "route": route_label(it.flight_ids, self.flights)},
+        )
         return True, "rebooked"
 
     def passenger_refund(self, pnr: str, actor: str = "passenger") -> None:
@@ -852,6 +924,7 @@ class RecoveryExchangeCoordinator(Agent):
         self.send(MessageType.PASSENGER_REQUEST, {"pnr": pnr, "action": "refund", "by": actor})
         self._supersede_approval(pnr, "superseded: passenger took a refund")
         self._cancel_current(pnr)
+        self._drop_kept(pnr, "passenger took a refund")
         self.passengers[pnr].group.prefers_refund = True
         self.assignments[pnr] = Assignment(pnr, "refund", note=f"refund requested by {actor}")
         self.send(MessageType.REJECT, {"pnr": pnr, "reason": "passenger chose refund"})

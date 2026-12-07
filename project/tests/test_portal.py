@@ -62,6 +62,47 @@ def test_choose_switches_the_plan_and_keeps_the_rules():
     assert any(json.loads(e)["type"] == "PASSENGER_REQUEST" for e in events)
 
 
+def test_choice_waiting_for_approval_keeps_the_current_booking():
+    """A refused or pending choice must never cost the passenger the booking they already had."""
+    from flightrescue.api.app import RUNS
+
+    run_id = _finished_run()
+    pnr, opts = _rebooked_with_options(run_id)
+    coord = RUNS[run_id].coordinator
+    coord.protocol.human_approval_cost_threshold = 0  # every choice now goes to the controller
+    url = f"/api/runs/{run_id}/passengers/{pnr}"
+    before = exchange.get(url).json()["assignment"]
+    old_flights = before["itinerary"]["flight_ids"]
+    size = coord.passengers[pnr].group.size
+    free_before = {f: coord.holds.free_seats(f) for f in old_flights}
+
+    def choose_and_get_approval(pick):
+        r = exchange.post(f"{url}/choose", json={"flight_ids": pick["flight_ids"]})
+        assert r.status_code == 200 and r.json()["status"] == "pending_approval"
+        pending = [a for a in exchange.get(f"/api/runs/{run_id}/approvals").json() if a["pnr"] == pnr and a["status"] == "pending"]
+        assert len(pending) == 1 and pending[0]["context"]["keeps_if_rejected"] == old_flights
+        return pending[0]["approval_id"]
+
+    # Rejected: the passenger keeps the old booking, and its seats were never given away.
+    approval = choose_and_get_approval(opts[0])
+    untouched = set(old_flights) - set(opts[0]["flight_ids"])  # legs the new plan does not also hold
+    assert all(coord.holds.free_seats(f) == free_before[f] for f in untouched)
+    assert exchange.post(f"/api/runs/{run_id}/approvals/{approval}", json={"approve": False}).status_code == 200
+    after = exchange.get(url).json()["assignment"]
+    assert after["status"] == "rebooked" and after["itinerary"]["flight_ids"] == old_flights
+    assert {f: coord.holds.free_seats(f) for f in old_flights} == free_before
+
+    # Approved: the new plan is booked and only then are the old seats given back.
+    pick = exchange.get(f"{url}/options").json()["options"][0]
+    approval = choose_and_get_approval(pick)
+    assert exchange.post(f"/api/runs/{run_id}/approvals/{approval}", json={"approve": True}).status_code == 200
+    after = exchange.get(url).json()["assignment"]
+    assert after["status"] == "rebooked" and after["itinerary"]["flight_ids"] == pick["flight_ids"]
+    for f in set(old_flights) - set(pick["flight_ids"]):
+        assert coord.holds.free_seats(f) == free_before[f] + size
+    assert exchange.get(f"/api/runs/{run_id}").json()["metrics"]["hard_constraint_violations"] == 0
+
+
 def test_choose_refuses_an_unknown_or_unquoted_flight():
     run_id = _finished_run()
     r = exchange.post(f"/api/runs/{run_id}/passengers/PNR0001/choose", json={"flight_ids": ["XX999"]})

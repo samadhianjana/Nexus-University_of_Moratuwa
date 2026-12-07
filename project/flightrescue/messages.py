@@ -28,6 +28,7 @@ class MessageType(str, Enum):
     RETRY = "RETRY"  # the coordinator re-sends a request after a timeout
     AGENT_RECOVERED = "AGENT_RECOVERED"  # a suspected agent answered again
     SEAT_LOSS = "SEAT_LOSS"  # inventory shrank during negotiation (e.g. aircraft swap)
+    FLIGHT_DELAYED = "FLIGHT_DELAYED"  # a booked flight will land late; connections it breaks are replanned
     PLAN_MODIFIED = "PLAN_MODIFIED"  # the controller replaced the proposed itinerary
     DEMAND_REPORT = "DEMAND_REPORT"  # exchange -> one airline: how its own flights did last round
     OFFER_REJECTED = "OFFER_REJECTED"  # the exchange refused an offer that breaks the offer contract

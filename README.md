@@ -117,7 +117,7 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--cancellations N` | Cancel N flights in total: the original, then the busiest rebooked flights, replanning after each |
 | `--seat-loss-events N` | After round 1, the N busiest flights lose seats; bumped passengers are replanned |
 | `--seat-loss-fraction F` | ...each losing its spare seats plus a share F of the rebooked seats on it (default 0.5) |
-| `--preferences P` | Passenger flexibility: `mixed` (generated), `strict` (arrive within 6 h, no overnight) or `flexible` (no deadlines) |
+| `--preferences P` | Passenger flexibility: `mixed` (generated), `strict` (arrive within 6 h, no overnight, direct flights only), `flexible` (no deadlines) or `direct_pref` (20% of groups and business travellers want direct flights only) |
 | `--failed-airline UA` | That airline's agent stops answering |
 | `--failed-airline-round R` | ...from negotiation round R (default 1, from the start) |
 | `--failed-passengers F` | A share F (0 to 1) of passenger agents never answer |
@@ -129,6 +129,10 @@ Scenario options for `simulate` (the same options are fields of `POST /api/runs`
 | `--outage-minutes M` | The exchange is down for M minutes when the disruption hits; another party takes over after 2 minutes |
 | `--market-sales R` | Other customers buy a share R of each flight's capacity per minute during the negotiation (e.g. 0.002) |
 | `--matching greedy` | Match groups to seats in priority order instead of one CP-SAT assignment per round |
+| `--max-connections 0` | Offer direct flights only, instead of direct and one-stop transit flights (never more than one stop) |
+| `--no-safe-connections` | Rank connections by number only, without preferring ones with time to spare over tight ones |
+| `--max-layover 240` | Never wait longer than this many minutes at a hub (default: no limit) |
+| `--late-first-legs 2 --late-minutes 60` | After round 1, two booked first legs land 60 min late; broken connections are replanned |
 | `--no-reserve-release` / `--no-vouchers` / `--no-splitting` | Turn off reserve seats at a premium, overnight compensation, or group splitting |
 | `--demand-feedback` | Each airline gets a private per-flight demand report between rounds, instead of only a blanket "seats are scarce" from round 2 |
 

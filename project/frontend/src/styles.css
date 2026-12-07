@@ -249,7 +249,7 @@ input:disabled, select:disabled { background: var(--surface-alt); color: var(--t
 
 /* ------------------------------------------------------------------ KPI strip */
 
-.kpis { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: var(--s3); }
+.kpis { display: grid; grid-template-columns: 1.4fr repeat(5, 1fr); gap: var(--s3); }
 @media (max-width: 1280px) { .kpis { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--s3) var(--s4); box-shadow: var(--shadow-sm); min-width: 0; }

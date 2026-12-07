@@ -103,8 +103,23 @@ def _make_groups(
     return groups
 
 
-PREFERENCE_PROFILES = ("mixed", "strict", "flexible")
+PREFERENCE_PROFILES = ("mixed", "strict", "flexible", "direct_pref")
 STRICT_DEADLINE_MINUTES = 360  # strict profile: arrive at most 6 h after the original arrival
+DIRECT_ONLY_SHARE = 0.2  # direct_pref profile: share of groups that accept direct flights only
+
+
+def direct_only_groups(sc: Scenario) -> set[str]:
+    """Groups that want direct flights only under the direct_pref profile: DIRECT_ONLY_SHARE of the groups, plus
+    every group whose delay cost is in the top quartile (business travellers). Uses its own random stream, so
+    every other generated attribute stays the same."""
+    rng = random.Random(sc.seed * 7919 + 13)
+    pnrs = sorted(sc.groups)
+    drawn = {p for p in pnrs if rng.random() < DIRECT_ONLY_SHARE}
+    costs = sorted(g.delay_cost_per_min for g in sc.groups.values())
+    if not costs:
+        return drawn
+    top_quartile = costs[(3 * len(costs)) // 4]
+    return drawn | {p for p in pnrs if sc.groups[p].delay_cost_per_min >= top_quartile}
 
 
 def apply_preferences(sc: Scenario, profile: str = "mixed") -> Scenario:
@@ -112,14 +127,21 @@ def apply_preferences(sc: Scenario, profile: str = "mixed") -> Scenario:
 
     * mixed: the generated mix (about 15% with a deadline, 60% accept an overnight arrival). Unchanged.
     * strict: every group must arrive within STRICT_DEADLINE_MINUTES (or its own earlier deadline), nobody
-      accepts an overnight arrival, and every family stays together.
+      accepts an overnight arrival, every family stays together, and every group accepts direct flights only.
     * flexible: no deadlines, everyone accepts an overnight arrival.
+    * direct_pref: the generated mix, but some groups accept direct flights only (see direct_only_groups).
 
-    No random numbers are drawn, so flights, sizes and everything else stay exactly as generated.
+    Only direct_pref draws random numbers, from its own stream, so flights, sizes and everything else stay
+    exactly as generated.
     """
     if profile not in PREFERENCE_PROFILES:
         raise ValueError(f"unknown preference profile {profile!r}; use one of {PREFERENCE_PROFILES}")
     if profile == "mixed":
+        return sc
+    if profile == "direct_pref":
+        for pnr in direct_only_groups(sc):
+            sc.groups[pnr].max_connections = 0
+        sc.meta["preferences"] = profile
         return sc
     for g in sc.groups.values():
         if profile == "strict":
@@ -127,6 +149,7 @@ def apply_preferences(sc: Scenario, profile: str = "mixed") -> Scenario:
             g.deadline = latest if g.deadline is None else min(g.deadline, latest)
             g.overnight_ok = False
             g.keep_together = g.size > 1
+            g.max_connections = 0  # a strict passenger with a deadline wants no change of plane
         else:
             g.deadline = None
             g.overnight_ok = True

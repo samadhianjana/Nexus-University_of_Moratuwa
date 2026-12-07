@@ -63,16 +63,47 @@ def leg_view(leg: dict) -> dict:
     }
 
 
+def _duration(minutes: int) -> str:
+    h, m = divmod(int(minutes), 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+def route_short(route: dict | None, connections: int = 0) -> str:
+    """"Direct" or "1 stop via Denver"."""
+    if not route or route.get("type") == "direct" or not route.get("via"):
+        return "Direct" if not connections else f"{connections} stop{'s' if connections > 1 else ''}"
+    return f"{route['stops']} stop via " + " and ".join(city(v) for v in route["via"])
+
+
+def route_text(route: dict | None, connections: int = 0) -> str:
+    """"Direct", or "1 stop via Denver · 1 h 05 min to change planes" (with a warning when the change is tight)."""
+    text = route_short(route, connections)
+    if not route or route.get("type") == "direct" or not route.get("via"):
+        return text
+    if route.get("connection_minutes"):
+        text += f" · {_duration(min(route['connection_minutes']))} to change planes"
+    if route.get("tight_connection"):
+        text += " (tight connection)"
+    if route.get("long_wait"):
+        text += " (long wait)"
+    return text
+
+
 def itinerary_view(it: dict | None) -> dict | None:
     """A passenger's view of an itinerary: no prices (rebooking after a cancellation is free to them)."""
     if not it:
         return None
     legs = [leg_view(leg) for leg in it["legs"]]
+    route = it.get("route")
     return {
         "legs": legs,
         "refs": it["flight_ids"],
         "arrives": it["arrival_time"],
         "connections": it["connections"],
+        "direct": it["connections"] == 0,
+        "route": route_short(route, it["connections"]),
+        "route_text": route_text(route, it["connections"]),
+        "tight_connection": bool(route and route.get("tight_connection")),
         "summary": " + ".join(leg["flight"] for leg in legs),
     }
 
@@ -108,6 +139,7 @@ def booking_view(b: dict) -> dict:
             "wheelchair_assistance": b["preferences"]["accessibility"],
             "keep_group_together": b["preferences"]["keep_together"],
             "overnight_ok": b["preferences"]["overnight_ok"],
+            "direct_only": b["preferences"].get("max_connections", 1) == 0,
         },
     }
 

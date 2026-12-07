@@ -11,6 +11,8 @@ const INITIAL = {
   priority: "default",
   cancellations: 1,
   seat_loss_events: 0,
+  inbound_delay_events: 0,
+  inbound_delay_minutes: 60,
   failed_airline: "",
   failed_airline_round: 1,
   failed_passengers_pct: 0,
@@ -22,6 +24,8 @@ const INITIAL = {
   outage_minutes: 0,
   market_sales_pct: 0,
   matching: "optimal",
+  max_connections: 1,
+  safe_connections: true,
   reserve_release: true,
   demand_feedback: false,
   vouchers: true,
@@ -79,6 +83,8 @@ export default function ScenarioControls({ onStart, error }) {
         priority: form.priority,
         cancellations: Number(form.cancellations),
         seat_loss_events: Number(form.seat_loss_events),
+        inbound_delay_events: Number(form.inbound_delay_events),
+        inbound_delay_minutes: Number(form.inbound_delay_minutes),
         failed_airline: form.failed_airline || null,
         failed_airline_round: Number(form.failed_airline_round),
         failed_passenger_fraction: Number(form.failed_passengers_pct) / 100,
@@ -90,6 +96,8 @@ export default function ScenarioControls({ onStart, error }) {
         outage_minutes: Number(form.outage_minutes),
         background_sales_per_minute: Number(form.market_sales_pct) / 100,
         matching: form.matching,
+        max_connections: Number(form.max_connections),
+        safe_connections: form.safe_connections,
         reserve_release: form.reserve_release,
         demand_feedback: form.demand_feedback,
         vouchers: form.vouchers,
@@ -183,6 +191,18 @@ export default function ScenarioControls({ onStart, error }) {
               <input type="number" min="0" max="120" value={form.outage_minutes} onChange={set("outage_minutes")} />
             </Field>
           </div>
+          <div className="row2">
+            <Field label="Late first flights" hint="Booked first legs that land late after round 1; broken connections are replanned">
+              <select value={form.inbound_delay_events} onChange={set("inbound_delay_events")}>
+                {[0, 1, 2, 3].map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Minutes late">
+              <input type="number" min="10" max="600" step="5" value={form.inbound_delay_minutes} onChange={set("inbound_delay_minutes")} disabled={!Number(form.inbound_delay_events)} />
+            </Field>
+          </div>
           <Field label="Seats sold meanwhile" hint="Share of each flight's capacity bought by other customers per minute (%)">
             <input type="number" min="0" max="5" step="0.1" value={form.market_sales_pct} onChange={set("market_sales_pct")} />
           </Field>
@@ -235,6 +255,16 @@ export default function ScenarioControls({ onStart, error }) {
               <option value="greedy">Greedy, priority order</option>
             </select>
           </Field>
+          <Field label="Alternatives offered" hint="Transit means one change of plane at a hub, with at least the hub's minimum connection time">
+            <select value={form.max_connections} onChange={set("max_connections")}>
+              <option value={1}>Direct and transit (one stop)</option>
+              <option value={0}>Direct flights only</option>
+            </select>
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={form.safe_connections} onChange={set("safe_connections")} disabled={Number(form.max_connections) === 0} />
+            Prefer connections with time to spare over tight ones
+          </label>
           <Field label="Who picks seats first">
             <select value={form.priority} onChange={set("priority")}>
               <option value="default">Accessibility, deadline, size</option>

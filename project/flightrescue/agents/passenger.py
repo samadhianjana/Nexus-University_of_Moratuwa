@@ -64,6 +64,8 @@ class PassengerCoalitionAgent(Agent):
         g = self.group
         if g.deadline is not None and it.arrival > g.deadline:
             return False, "misses hard arrival deadline"
+        if len(it.flight_ids) - 1 > g.max_connections:
+            return False, "direct flights only" if g.max_connections == 0 else f"at most {g.max_connections} connection"
         if not g.overnight_ok and it.arrival >= OVERNIGHT_CUTOFF:
             return False, "overnight not acceptable"
         if g.accessibility:
@@ -91,7 +93,7 @@ class PassengerCoalitionAgent(Agent):
         per_connection = ASSISTED_CONNECTION_PENALTY if g.accessibility else CONNECTION_PENALTY
         if g.priority_class == "elite":
             per_connection *= ELITE_RISK_FACTOR
-        u -= per_connection * connections
+        u -= per_connection * (connections + it.tight_connections)  # a tight change of plane counts twice
         return u
 
     WISHLIST_SIZE = 50  # most unoffered itineraries a group names as acceptable, best first

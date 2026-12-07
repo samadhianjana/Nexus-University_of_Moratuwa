@@ -75,6 +75,19 @@ class ProtocolConfig:
     # How the exchange matches groups to offered seats each round. "optimal": one CP-SAT assignment over every
     # group's bids and the seats offered (best J(R) for the round); "greedy": priority order, first fit.
     matching: str = "optimal"
+    # Changes of plane the exchange offers (see routing.py). 1: direct flights and one-stop transit itineraries,
+    # ranked together so a direct flight wins unless a connection gets the passenger there clearly sooner or no
+    # direct seat is left. 0: direct flights only (fewer options, no missed-connection risk). Never more than 1.
+    max_connections: int = 1
+    # Safer connections: a change of plane within 30 min of the hub's minimum connection time ("tight") counts as
+    # one more connection in the passenger's ranking and in J(R), so a safer one wins when arrivals are close.
+    # Measured on 10 seeds x 6 scenarios: tight connections roughly halve, recovery and delay unchanged.
+    # False: any legal connection, ranked by the number of connections only.
+    safe_connections: bool = True
+    # Optional hard limit on the wait at the hub, in minutes. None (the default): no limit; long waits are only
+    # labelled. A 240 min limit cost up to 1.5 points of recovery and ~30 min of mean delay in the same test,
+    # because a long wait was often still the earliest way to arrive.
+    max_layover_minutes: int | None = None
     # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True

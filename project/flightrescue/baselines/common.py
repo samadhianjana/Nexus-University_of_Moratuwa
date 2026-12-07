@@ -21,6 +21,7 @@ from ..data.generator import Scenario, disrupted_flights, original_carrier, reco
 from ..evaluation.metrics import compute_metrics
 from ..graph import build_flight_graph, candidate_itineraries
 from ..models import Assignment, Flight, Itinerary, PassengerGroup
+from ..routing import MAX_CONNECTIONS, max_legs
 from ..verifier import ConstraintVerifier
 
 DEFAULT_TRANSFER_PRICE = 250.0
@@ -41,6 +42,7 @@ class Planner:
         self._bus = EventBus("baseline")  # the passenger rules are reused; nothing is published
         self._agents = {p: PassengerCoalitionAgent(g, self._bus, schedule=sc.flights) for p, g in sc.groups.items()}
         self.passengers_replanned = 0  # passengers whose plan was lost and had to be made again
+        self.max_connections = MAX_CONNECTIONS  # the same system rule as the exchange: at most one stop
         # Public view (see with_passenger_confirmation): the planner does not read the passengers' private
         # preferences, so it may propose plans a passenger then rejects. `banned` holds those rejected plans.
         self.public = False
@@ -65,7 +67,8 @@ class Planner:
         """Every itinerary this group could legally take, earliest arrival first."""
         out: list[Itinerary] = []
         agent = self._agents[group.pnr]
-        for legs in candidate_itineraries(self.graph, group.origin, group.dest, self.not_before, self.connection_ok):
+        legs_allowed = max_legs(self.max_connections)
+        for legs in candidate_itineraries(self.graph, group.origin, group.dest, self.not_before, self.connection_ok, legs_allowed):
             it = Itinerary(
                 group.pnr,
                 [f.flight_id for f in legs],
@@ -87,7 +90,9 @@ class Planner:
 
     def metrics(self, assignments: dict[str, Assignment]) -> dict:
         violations = self.verifier.audit(assignments, self.sc.groups)
-        return compute_metrics(self.sc.groups, assignments, violations, messages=0, flights=self.sc.flights)
+        return compute_metrics(
+            self.sc.groups, assignments, violations, messages=0, flights=self.sc.flights, min_connection=self.sc.min_connection
+        )
 
 
 # ---------------------------------------------------------------------------- public view of passengers

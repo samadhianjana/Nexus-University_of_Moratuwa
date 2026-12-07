@@ -42,6 +42,7 @@ class PassengerGroup:
     prefers_refund: bool = False
     delay_cost_per_min: float = 1.0
     priority_class: str = "standard"
+    max_connections: int = 1  # changes of plane the passenger accepts: 0 = direct flights only
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +71,7 @@ class Itinerary:
     arrival: int
     carriers: list[str] = field(default_factory=list)
     price: float = 0.0
+    tight_connections: int = 0  # changes of plane within routing.TIGHT_MARGIN_MINUTES of the hub's minimum
 
     def to_dict(self) -> dict:
         return asdict(self)

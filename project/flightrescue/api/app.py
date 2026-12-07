@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from .. import __version__
 from ..config import PRESET_WEIGHTS, ObjectiveWeights, ProtocolConfig
 from ..db import get_db
+from ..routing import route_profile
 from ..simulation import RunOptions, Simulation
 
 app = FastAPI(title="FlightRescue Exchange", version=__version__)
@@ -45,8 +46,10 @@ class RunRequest(BaseModel):
     failed_airline_round: int = Field(1, ge=1)
     failed_passenger_fraction: float = Field(0.0, ge=0.0, le=1.0)
     seat_loss_events: int = Field(0, ge=0, le=8)
+    inbound_delay_events: int = Field(0, ge=0, le=3)  # booked first legs announced late after round 1
+    inbound_delay_minutes: int = Field(60, ge=10, le=600)
     seat_loss_fraction: float = Field(0.5, ge=0.0, le=1.0)
-    preferences: Literal["mixed", "strict", "flexible"] = "mixed"
+    preferences: Literal["mixed", "strict", "flexible", "direct_pref"] = "mixed"
     priority: Literal["default", "largest_first", "deadline_first", "fifo"] = "default"
     economy_seat_cap: int | None = Field(None, ge=0)
     economy_price_cap: float | None = Field(None, ge=0)
@@ -56,6 +59,9 @@ class RunRequest(BaseModel):
     outage_minutes: int = Field(0, ge=0, le=120)  # the coordinator is down when the disruption hits
     background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
     matching: Literal["optimal", "greedy"] = "optimal"
+    max_connections: int = Field(1, ge=0, le=1)  # 1: direct and one-stop alternatives; 0: direct flights only
+    safe_connections: bool = True  # prefer connections with time to spare over tight ones
+    max_layover_minutes: int | None = Field(None, ge=60, le=24 * 60)  # optional limit on the wait at the hub
     reserve_release: bool = True
     demand_feedback: bool = False
     vouchers: bool = True
@@ -123,6 +129,8 @@ def start_run(req: RunRequest) -> dict:
                 failed_airline=req.failed_airline,
                 failed_airline_round=req.failed_airline_round,
                 seat_loss_events=req.seat_loss_events,
+                inbound_delay_events=req.inbound_delay_events,
+                inbound_delay_minutes=req.inbound_delay_minutes,
                 seat_loss_fraction=req.seat_loss_fraction,
                 preferences=req.preferences,
                 failed_passenger_fraction=req.failed_passenger_fraction,
@@ -142,6 +150,9 @@ def start_run(req: RunRequest) -> dict:
                     message_delay_seconds=req.message_delay_seconds,
                     background_sales_per_minute=req.background_sales_per_minute,
                     matching=req.matching,
+                    max_connections=req.max_connections,
+                    safe_connections=req.safe_connections,
+                    max_layover_minutes=req.max_layover_minutes,
                     reserve_release=req.reserve_release,
                     demand_feedback=req.demand_feedback,
                     vouchers=req.vouchers,
@@ -277,6 +288,7 @@ class Preferences(BaseModel):
     keep_together: bool | None = None
     overnight_ok: bool | None = None
     prefers_refund: bool | None = None
+    max_connections: int | None = Field(None, ge=0, le=1)  # changes of plane accepted: 0 = direct flights only
     clear_deadline: bool = False  # set to drop an earlier deadline
 
 
@@ -316,6 +328,8 @@ def _itinerary_view(sim: Simulation, it: dict | None, size: int) -> dict | None:
         "arrival": it["arrival"],
         "arrival_time": _clock(it["arrival"]),
         "connections": len(it["flight_ids"]) - 1,
+        # direct or transit, where it stops, how long each change of plane is, and whether one is tight
+        "route": route_profile(it["flight_ids"], sim.scenario.flights, sim.coordinator.airport.mct),
         "price_per_seat": round(it.get("price", 0.0), 2),
         "total_price": round(it.get("price", 0.0) * size, 2),
     }
@@ -358,6 +372,7 @@ def _booking(sim: Simulation, pnr: str) -> dict:
             "keep_together": g.keep_together,
             "overnight_ok": g.overnight_ok,
             "prefers_refund": g.prefers_refund,
+            "max_connections": g.max_connections,
         },
         "assignment": None
         if ad is None

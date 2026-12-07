@@ -82,6 +82,18 @@ export default function MetricsSummary({ run, runId, pending = 0, onReview }) {
           <div className="value">{m.total_cost == null ? "–" : Math.round(m.total_cost).toLocaleString()}</div>
           <div className="sub">{num(m.connections)} connections</div>
         </div>
+        <div className="kpi" title="Direct: one flight. One stop: one change of plane at a hub (never more). Tight: within 30 min of the hub's minimum connection time.">
+          <div className="label">Direct / one stop</div>
+          <div className="value">
+            {num(m.passengers_direct)}
+            <small> / {num(m.passengers_one_stop)}</small>
+          </div>
+          <div className="sub">
+            {m.direct_share_pct == null
+              ? "passengers rebooked"
+              : `${m.direct_share_pct}% direct · ${m.passengers_tight_connection ?? 0} on a tight connection`}
+          </div>
+        </div>
         <div className={`kpi ${violations > 0 ? "bad" : violations === 0 ? "good" : ""}`}>
           <div className="label">Rule violations</div>
           <div className="value">{num(violations)}</div>
