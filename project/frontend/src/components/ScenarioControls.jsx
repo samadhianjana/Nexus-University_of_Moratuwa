@@ -22,6 +22,7 @@ const INITIAL = {
   outage_minutes: 0,
   market_sales_pct: 0,
   matching: "optimal",
+  routing: "both",
   reserve_release: true,
   demand_feedback: false,
   vouchers: true,
@@ -89,6 +90,7 @@ export default function ScenarioControls({ onStart, error }) {
         outage_minutes: Number(form.outage_minutes),
         background_sales_per_minute: Number(form.market_sales_pct) / 100,
         matching: form.matching,
+        routing: form.routing,
         reserve_release: form.reserve_release,
         demand_feedback: form.demand_feedback,
         vouchers: form.vouchers,
@@ -219,6 +221,12 @@ export default function ScenarioControls({ onStart, error }) {
             <select value={form.matching} onChange={set("matching")}>
               <option value="optimal">Optimal assignment (CP-SAT)</option>
               <option value="greedy">Greedy, priority order</option>
+            </select>
+          </Field>
+          <Field label="Alternatives offered" hint="Transit means one change of plane at a hub, with at least the hub's minimum connection time">
+            <select value={form.routing} onChange={set("routing")}>
+              <option value="both">Direct and transit (one stop)</option>
+              <option value="direct">Direct flights only</option>
             </select>
           </Field>
           <Field label="Who picks seats first">

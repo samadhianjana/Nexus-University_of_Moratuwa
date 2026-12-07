@@ -75,6 +75,10 @@ class ProtocolConfig:
     # How the exchange matches groups to offered seats each round. "optimal": one CP-SAT assignment over every
     # group's bids and the seats offered (best J(R) for the round); "greedy": priority order, first fit.
     matching: str = "optimal"
+    # Which alternatives the exchange considers (see routing.py). "both": direct flights and one-stop transit
+    # itineraries, ranked together so a direct flight wins unless a connection gets the passenger there clearly
+    # sooner or no direct seat is left. "direct": direct flights only (fewer options, no missed-connection risk).
+    routing: str = "both"
     # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True

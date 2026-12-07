@@ -20,6 +20,14 @@ from .models import Flight
 DIRECT = "direct"
 TRANSIT = "transit"
 TIGHT_MARGIN_MINUTES = 30  # a connection this close to the minimum connection time is "tight"
+ROUTING_POLICIES = ("both", "direct")  # ProtocolConfig.routing
+
+
+def max_legs(policy: str) -> int:
+    """Flights per itinerary under a routing policy: 1 for direct only, 2 (one stop) for both."""
+    if policy not in ROUTING_POLICIES:
+        raise ValueError(f"unknown routing policy {policy!r}; use one of {ROUTING_POLICIES}")
+    return 1 if policy == "direct" else 2
 
 
 def route_profile(

@@ -57,6 +57,7 @@ class RunRequest(BaseModel):
     outage_minutes: int = Field(0, ge=0, le=120)  # the coordinator is down when the disruption hits
     background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
     matching: Literal["optimal", "greedy"] = "optimal"
+    routing: Literal["both", "direct"] = "both"  # direct and one-stop alternatives, or direct flights only
     reserve_release: bool = True
     demand_feedback: bool = False
     vouchers: bool = True
@@ -132,6 +133,7 @@ def start_run(req: RunRequest) -> dict:
                     message_delay_seconds=req.message_delay_seconds,
                     background_sales_per_minute=req.background_sales_per_minute,
                     matching=req.matching,
+                    routing=req.routing,
                     reserve_release=req.reserve_release,
                     demand_feedback=req.demand_feedback,
                     vouchers=req.vouchers,

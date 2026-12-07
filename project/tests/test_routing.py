@@ -42,3 +42,22 @@ def test_options_from_the_api_say_direct_or_transit():
     it = b["assignment"]["itinerary"]
     assert it["route"]["type"] in (DIRECT, TRANSIT)
     assert it["route"]["stops"] == len(it["flight_ids"]) - 1
+
+
+def test_direct_only_policy_never_books_a_connection():
+    import pytest
+
+    from flightrescue.config import ProtocolConfig
+    from flightrescue.routing import max_legs
+    from flightrescue.simulation import RunOptions, Simulation
+
+    both = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False))
+    both.run()
+    direct = Simulation(RunOptions(seed=1, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(routing="direct")))
+    direct.run()
+    assert direct.metrics["passengers_transit"] == 0 and direct.metrics["connections"] == 0
+    assert all(len(a.itinerary.flight_ids) == 1 for a in direct.coordinator.assignments.values() if a.itinerary)
+    assert both.metrics["passengers_transit"] > 0  # with both, some passengers do connect on this seed
+    assert direct.metrics["hard_constraint_violations"] == 0
+    with pytest.raises(ValueError):
+        max_legs("two-stop")

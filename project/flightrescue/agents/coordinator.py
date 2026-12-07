@@ -16,6 +16,7 @@ from ortools.sat.python import cp_model
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
 from ..graph import build_flight_graph, candidate_itineraries
+from ..routing import max_legs
 from ..holds import HoldStore
 from ..human import ApprovalQueue
 from ..messages import MessageType
@@ -114,7 +115,9 @@ class RecoveryExchangeCoordinator(Agent):
             g = self.passengers[pnr].group
             legs_list = [
                 legs
-                for legs in candidate_itineraries(graph, g.origin, g.dest, not_before, self.airport.connection_ok)
+                for legs in candidate_itineraries(
+                    graph, g.origin, g.dest, not_before, self.airport.connection_ok, max_legs(self.protocol.routing)
+                )
                 if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
             candidates[pnr] = legs_list
@@ -742,7 +745,9 @@ class RecoveryExchangeCoordinator(Agent):
         graph = build_flight_graph(self.flights.values())
         legs_list = [
             legs
-            for legs in candidate_itineraries(graph, group.origin, group.dest, self._not_before, self.airport.connection_ok)
+            for legs in candidate_itineraries(
+                graph, group.origin, group.dest, self._not_before, self.airport.connection_ok, max_legs(self.protocol.routing)
+            )
             if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             and [f.flight_id for f in legs] != current_flights
         ]
