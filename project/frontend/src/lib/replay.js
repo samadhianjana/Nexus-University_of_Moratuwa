@@ -255,6 +255,7 @@ export function stateAt(events, upto) {
     pax: new Map(), // pnr -> { status, size, flights, delay }
     airlines: new Map(), // code -> { offers, seatsOffered, seatsBooked, failed, flights: Map }
     seatLoss: [],
+    cancelled: [], // every DISRUPTION_NOTICE so far (a hub-wide or weather disruption cancels several flights)
     bumped: 0,
   };
   const pax = (pnr) => {
@@ -292,6 +293,7 @@ export function stateAt(events, upto) {
     switch (e.type) {
       case "DISRUPTION_NOTICE":
         s.disruption = p;
+        s.cancelled.push(p);
         break;
       case "CALL_FOR_CAPACITY":
         for (const g of s.pax.values()) if (!PAX_DONE.has(g.status) && g.status !== "bumped") g.status = "waiting";
@@ -414,7 +416,7 @@ export function narrate(e) {
   const p = e.payload || {};
   switch (e.type) {
     case "RUN_STARTED":
-      return `Run started: ${p.passengers} passengers in ${p.groups} groups.`;
+      return `Run started: ${p.passengers_total ?? p.passengers} passengers in ${p.groups} groups.`;
     case "DISRUPTION_NOTICE":
       return `${p.flight_id} ${String(p.route ?? "").replace("-", " → ")} is cancelled${p.cause ? ` (${p.cause})` : ""}. The exchange starts recovery.`;
     case "CALL_FOR_CAPACITY":

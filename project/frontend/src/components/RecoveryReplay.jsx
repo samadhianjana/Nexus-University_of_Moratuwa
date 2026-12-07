@@ -605,12 +605,22 @@ function StepCard({ round, step, nextStep, nextRound, finished, lastStep }) {
 function Cabin({ people, st, follow, onFollow }) {
   const seats = useMemo(() => {
     const groups = [...people.pnrs.entries()];
-    const total = people.started?.passengers ?? 0;
+    const total = people.started?.passengers_total ?? people.started?.passengers ?? 0;
     const known = groups.reduce((a, [, s]) => a + (s ?? 0), 0);
     const unknown = groups.filter(([, s]) => s == null).length;
-    const fill = unknown ? Math.max(1, Math.round((total - known) / unknown)) : 0;
+    // Groups whose size no message gave share the passengers left, exactly (the first ones take the remainder).
+    const rest = Math.max(0, total - known);
+    const base = unknown ? Math.floor(rest / unknown) : 0;
+    let extra = unknown ? rest % unknown : 0;
     const out = [];
-    for (const [pnr, size] of groups) for (let k = 0; k < (size ?? fill); k++) out.push(pnr);
+    for (const [pnr, size] of groups) {
+      let n = size;
+      if (n == null) {
+        n = Math.max(1, base + (extra > 0 ? 1 : 0));
+        extra -= 1;
+      }
+      for (let k = 0; k < n; k++) out.push(pnr);
+    }
     return out;
   }, [people]);
   if (!seats.length) return null;
@@ -629,18 +639,21 @@ function Cabin({ people, st, follow, onFollow }) {
     const status = g?.status ?? "waiting";
     counts[status] = (counts[status] || 0) + seats.filter((p) => p === pnr).length;
   }
-  const flight = st.disruption?.flight_id ?? "the cancelled flight";
+  // One cancelled flight: its cabin. Several (hub-wide or weather): the passengers of all of them.
+  const many = st.cancelled.length > 1;
+  const title = many ? `Passengers of ${st.cancelled.length} cancelled flights` : `Cabin of ${st.disruption?.flight_id ?? "the cancelled flight"}`;
+  const firstDep = many ? Math.min(...st.cancelled.map((d) => d.dep ?? 0)) : st.disruption?.dep ?? 0;
 
   return (
     <div className="rr-cabin">
       <div className="rr-cabin-head">
-        <b>Cabin of {flight}</b>
+        <b>{title}</b>
         <span className="muted">
           {seats.length} passengers · each seat is one passenger, coloured by where their group stands now
-          {st.disruption ? ` · was due out at ${clock(st.disruption.dep ?? 0)}` : ""}
+          {st.disruption ? ` · ${many ? "the first was" : "was"} due out at ${clock(firstDep)}` : ""}
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${bodyH + y0 + 6}`} role="img" aria-label={`Cabin of ${flight}`}>
+      <svg viewBox={`0 0 ${W} ${bodyH + y0 + 6}`} role="img" aria-label={title}>
         <rect x={x0 - 40} y={y0 - 8} width={bodyW} height={bodyH} rx={bodyH / 2} className="rr-fuselage" />
         {seats.map((pnr, i) => {
           const r = Math.floor(i / 6);
