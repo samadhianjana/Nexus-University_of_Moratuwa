@@ -87,7 +87,9 @@ class Planner:
 
     def metrics(self, assignments: dict[str, Assignment]) -> dict:
         violations = self.verifier.audit(assignments, self.sc.groups)
-        return compute_metrics(self.sc.groups, assignments, violations, messages=0, flights=self.sc.flights)
+        return compute_metrics(
+            self.sc.groups, assignments, violations, messages=0, flights=self.sc.flights, min_connection=self.sc.min_connection
+        )
 
 
 # ---------------------------------------------------------------------------- public view of passengers

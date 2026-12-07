@@ -231,6 +231,7 @@ class Simulation:
             self.verifier.audit(self.coordinator.assignments, sc.groups),
             len(self.bus),
             flights=sc.flights,
+            min_connection=sc.min_connection,
         )
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:

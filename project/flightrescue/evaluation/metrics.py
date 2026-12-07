@@ -13,6 +13,7 @@ import numpy as np
 from ..agents.passenger import ASSISTED_MIN_CONNECTION
 from ..models import Assignment, Flight, PassengerGroup
 from ..objective import class_fairness
+from ..routing import TRANSIT, route_profile
 
 LONG_DELAY_MINUTES = 180  # 3 h: the delay at which EU261 care and compensation questions start
 ASSISTED_MAX_LEGS = 2  # an assisted traveller may make at most one connection
@@ -53,11 +54,13 @@ def compute_metrics(
     violations: list,
     messages: int,
     flights: dict[str, Flight] | None = None,
+    min_connection: dict[str, int] | None = None,
 ) -> dict:
     """Metrics for one finished plan.
 
     `flights` is optional; with it, assisted connections are also checked for their length (see
-    `accessibility_breaches`).
+    `accessibility_breaches`), and tight connections are counted (see routing.py), using the hubs'
+    `min_connection` times (60 min where none is given).
     """
     total_pax = sum(g.size for g in groups.values())
     by_status: dict[str, int] = {}
@@ -67,6 +70,8 @@ def compute_metrics(
     accessibility = 0
     long_delays = 0
     splits = 0
+    direct = transit = tight = 0
+    mct = (lambda airport: (min_connection or {}).get(airport, 60)) if flights is not None else None
     for pnr, g in groups.items():
         a = assignments.get(pnr)
         status = a.status if a else "stranded"
@@ -79,6 +84,12 @@ def compute_metrics(
                 delays += [delay] * n
                 cost += it.price * n
                 connections += (len(it.flight_ids) - 1) * n
+                route = route_profile(it.flight_ids, flights or {}, mct)
+                if route["type"] == TRANSIT:
+                    transit += n
+                    tight += n if route["tight_connection"] else 0
+                else:
+                    direct += n
                 if delay >= LONG_DELAY_MINUTES:
                     long_delays += n
                 if accessibility_breaches(g, it.flight_ids, flights):
@@ -102,6 +113,11 @@ def compute_metrics(
         "total_delay_minutes": float(d.sum()),
         "total_cost": round(cost, 2),
         "connections": connections,
+        # Rebooked passengers on a direct flight or a transit (one-stop) itinerary, and those whose change of plane
+        # is within 30 min of the hub's minimum connection time (legal, but at risk if the first flight is late)
+        "passengers_direct": direct,
+        "passengers_transit": transit,
+        "passengers_tight_connection": tight,
         "delay_gini": round(gini(delays), 4),
         # Largest gap between priority classes (e.g. elite vs standard): mean delay in minutes, with stranded
         # passengers counted at the run's worst delay, and share stranded (0 to 1). See objective.class_fairness.
