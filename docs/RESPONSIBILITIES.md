@@ -189,3 +189,23 @@ Submission files have one owner who compiles them; everyone contributes their ow
 | 7 Dec | Support the demo (backend questions, fixes) | Lead the Phase 2 live demo, scalability runs | Feature additions | Demo dashboard |
 
 Open question: GitHub usernames for each member, needed for the `.github/CODEOWNERS` file.
+
+## Finale (7 Dec 2026)
+
+At the finale the judges set gaps for the system to cover, in a shared development window. Each gap was built on
+its own branch and merged through a reviewed pull request.
+
+| Work | Owner | Branch / PR | Main files |
+|---|---|---|---|
+| Nexus Air passenger portal and chatbot | Randeepa | `feature/nexus-air-portal`, #6 | `portal/`, passenger API in `api/app.py` |
+| Step-by-step replay, demand reports, offer contract | Ifadha | `ifadha/feature-improvement`, #7 | `frontend/src/components/RecoveryReplay.jsx`, `frontend/src/lib/replay.js`, `agents/airline.py`, `agents/coordinator.py` |
+| Gap 5: direct and transit alternatives | Ifadha | `ifadha/gaps`, #9 | `routing.py`, `verifier.py`, `agents/passenger.py`, `evaluation/metrics.py`, `tests/test_direct_transit.py` |
+| Gap 2: weather cancels most flights | Randeepa | `randeepa/weather-cancellation`, #8 | `data/generator.py`, `simulation.py`, `agents/coordinator.py`, `tests/test_weather.py` |
+| Gap 3: airlines refusing partner passengers | Anas | `anas/gap3-partner-refusal`, #10 | `agents/airline.py`, `agents/coordinator.py`, `evaluation/refusal.py`, `evaluation/learn_policy.py`, `tests/test_partner_refusal.py` |
+| System check, architecture, report, README, contributions | Anas | `anas/docs-finale` | `docs/`, `README.md` |
+| Live demonstration | Anas | | Everyone presents their own gap |
+
+The shared contracts were extended only additively: new optional fields with defaults that change nothing
+(`Offer.partner_seats`, `PassengerGroup.max_connections`, `Itinerary.tight_connections`), new message types
+appended to `messages.py`, new run options and metric keys. With default settings the seed-42 recovery is
+the same as before the finale. Full credits, including research, are in [CONTRIBUTIONS.md](CONTRIBUTIONS.md).

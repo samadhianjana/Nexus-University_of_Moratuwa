@@ -1,63 +1,52 @@
 # Plan
 
-Status of FlightRescue Exchange, what is done and what is left. Last updated 28 Nov 2026.
+Status of FlightRescue Exchange: what is done and what is left. Last updated 7 Dec 2026 (finale day).
 
-## Done
+## Done (all on `main`)
 
-### On `main` (merged)
-- **PR #1, protocol and backend:** lost and delayed messages, timeouts, retries, silent airline or passenger agents, seat loss during negotiation, multiple cancellations, controller approve, reject and modify, curfew and accessibility checks, configurable priority and economy-partner caps, trace download, CI workflow.
-- **PR #2, agent intelligence (Randeepa):** airline, passenger and airport agents, with the airline plan built by OR-Tools CP-SAT.
+| PR | What | Author |
+|---|---|---|
+| #1 | Protocol resilience: lost and delayed messages, timeouts, retries, silent agents, seat loss, multiple cancellations, controller modify, curfews, accessibility buffer, priority and economy caps, trace download, CI | Samadhi |
+| #2 | Agent intelligence: airline CP-SAT offers, passenger utility and splits, airport constraints, class fairness, EU261 / US DOT policy, ablations | Randeepa |
+| #3 | Baselines (oracle, stale-data, single agent), statistics, scenario-matrix benchmark, real BTS data, report, dashboard views | Samadhi |
+| #4 | Complete evaluation metrics, every baseline under stress, binding offers fix | Ifadha |
+| #5 | Federation mechanisms: optimal round matching, reserve release, public-view baselines, hub-wide disruptions, airlines-alone baseline, market sales, outages, overnight compensation, group splitting, airline economics, scale scenarios, operations console | Anas |
+| #6 | Nexus Air passenger portal and rebooking chatbot | Randeepa |
+| #7 | Step-by-step replay, private demand reports, offer contract | Ifadha |
+| #9 | Gap 5: direct and transit alternatives | Ifadha |
+| #8 | Gap 2: weather cancels most flights | Randeepa |
+| #10 | Gap 3: airlines refusing partner passengers | Anas |
 
-### On branch `samadhi/baselines-and-evaluation` (committed locally, not pushed)
-- **Fixes from the PR #2 review:** the "passenger agents off" ablation still gave refunds, passenger agents did not get the timetable, and a benchmark test was flaky.
-- **Baselines:** FIFO (rebuilt so all methods follow the same rules and prices), single-agent planner, oracle (global CP-SAT), stale-data central planner.
-- **Statistics:** paired bootstrap intervals, paired permutation test, Holm correction.
-- **Benchmark:** scenario matrix (30, 90, 250 and 500 passengers; normal and high load; 2 and 4 cancellations; seat loss; lost and delayed messages; failed airline), ablations, simulated controller so batch runs are not stuck on pending approvals.
-- **Report:** `python main.py report` writes tables (Markdown, CSV) and figures.
-- **Real data:** BTS flights and O&D Survey loaders, `--data-source bts`, `prepare-data` command.
-- **Dashboard:** new scenario controls, History tab, benchmark view, controller Modify, log filters. A crash in the event log that was already on `main` is fixed. Checked in a real browser.
-- **Docs:** README, `PROJECT_DETAILS.md`, `project/data/README.md`, `RESPONSIBILITIES.md`.
-- **Tests:** 145 pass.
-- **Full benchmark run (30 seeds, all 14 scenarios, about 29 minutes), mean recovered %:**
+Also: the demo video (29 Nov), and on 7 Dec a check of the merged `main` (272 tests pass; every gap works alone
+and combined from the CLI and the live API; the dashboard builds), the architecture document, the report, the
+contributions file and the new README.
 
-  | Scenario | FIFO | FlightRescue | Single-agent | Oracle | Stale-data |
-  |---|---|---|---|---|---|
-  | 90 passengers, high load | 95.4 | 99.6 | 99.7 | 100 | 41.1 |
-  | 500 passengers, high load | 39.7 | 37.6 | 39.6 | 39.7 | 30.8 |
+## What the results say
 
-  Not committed. It has to be rerun on the merged `main`.
+The test runs and gap results are in [REPORT.md](REPORT.md). In short:
 
-## What the results say so far
-- Stale-data does far worse than the rest, but it depends on an assumed 1% of capacity sold per minute.
-- At 500 passengers and high load, seats run out, so even the oracle recovers only 39.7%.
-- FlightRescue is not better than the single-agent planner at 90 passengers (99.6 against 99.7). The report must say this plainly. The benefit of negotiation is not established on this data.
-- Turning off passenger agents costs about 5 points in the large scenarios. Turning off negotiation changes nothing.
-- Lost messages and a failed airline both gave 100% for FlightRescue. The other methods were not run in those scenarios.
+- 272 tests pass, and every end-to-end run, with each gap alone and all of them combined, has 0 rule violations.
+- Weather (seed 42, 90% of hub departures cancelled): 490 passengers, 0 stranded, 262 rebooked on tomorrow's
+  flights, 6 waitlisted.
+- A partner refusal is costly (250 passengers, high load: 73.2% → 39.6% recovered); a 40-seat debt in the
+  reciprocity ledger wins back 17 points, and a second chance rescues the refused groups when the airline relents.
+- Direct only recovers up to 45 points fewer passengers than allowing one stop, so both are offered.
 
-## To do
+## Remaining
 
-### Now
-1. **Push the branch and open the PR** (the push was blocked by a permission check):
-   - `git push -u origin samadhi/baselines-and-evaluation`
-   - `gh pr create --base main --head samadhi/baselines-and-evaluation --title "Baselines, statistics, benchmark matrix, real BTS data, report and dashboard" --body-file <pr_body.md>`
-2. **Tell the team** their files were built ahead and are theirs to review. Tell Randeepa and Ifadha about the `messages.py` and API changes.
-3. **Get a teammate to review and merge.** Nothing merges without a reviewer.
-
-### Remaining work
-- Review the data loaders and baselines, especially the stale-data assumptions (1% sold per minute, share of partner flights hidden).
-- Review the evaluation code and dashboard.
-- Add two-stop routes in `graph.py`.
-- Wire group splitting into the coordinator. It needs a `models.py` change that all four members must approve. `propose_split` is ready.
-- Run the other methods in the lost-message and failed-airline scenarios, so those results can be compared.
-- Run CI on the PR, then the clean-environment test.
-- Integrate everything on `main`.
-- Rerun the full 30-seed benchmark on the merged `main`.
-- Write the results section, including the single-agent finding above.
-- Add GitHub usernames to `.github/CODEOWNERS`.
-- Final repo check against the submission guidelines.
-- Record the demo video.
-- Lead the 7 Dec live demo.
+- Clean-environment test on a fresh clone.
+- Rerun the 30-seed benchmark on the merged `main` (the stored one is from 29 Nov, 5 seeds, before the gaps).
+- Review the modelling assumptions in `PROJECT_DETAILS.md` (market sales rate, stale planner's hidden share,
+  reserve premium, weather settings).
+- The Gap 3 learning experiment is inconclusive; a sturdier design (more exploration, or paired counterfactual
+  runs per seed) would be needed before quoting it.
+- Partner policies in the central baselines (they ignore refusals today).
+- Two-stop routes are deliberately excluded (a system rule), so `graph.py` will not grow them.
+- `.github/CODEOWNERS` still needs the team's GitHub usernames.
 
 ## Open risks
-- Real-data results depend on one route and day (ORD-SFO). Seats, load, reserves and interline agreements are still synthetic.
-- CI has not yet run on the new branch on GitHub.
+
+- Real-data results depend on one route and day (ORD–SFO). Seats, load, reserves and interline agreements are
+  synthetic even then.
+- Results depend on modelling assumptions (sales rate, reserve premium, voucher amounts, weather settings); each
+  is listed in `PROJECT_DETAILS.md` with its sensitivity case where one exists.
