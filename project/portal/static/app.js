@@ -80,6 +80,7 @@ function needsChips(prefs) {
   if (prefs.wheelchair_assistance) chips.push("Wheelchair assistance");
   if (prefs.keep_group_together) chips.push("Keep group together");
   if (!prefs.overnight_ok) chips.push("No overnight arrival");
+  if (prefs.direct_flights_only) chips.push("Direct flights only");
   return chips;
 }
 

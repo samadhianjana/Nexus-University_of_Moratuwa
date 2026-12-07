@@ -66,6 +66,8 @@ class PassengerCoalitionAgent(Agent):
             return False, "misses hard arrival deadline"
         if not g.overnight_ok and it.arrival >= OVERNIGHT_CUTOFF:
             return False, "overnight not acceptable"
+        if g.direct_only and len(it.flight_ids) > 1:
+            return False, "wants a direct flight"
         if g.accessibility:
             if len(it.flight_ids) > 2:
                 return False, "assisted travel: at most one connection"

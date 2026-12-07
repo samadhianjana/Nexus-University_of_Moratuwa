@@ -269,6 +269,7 @@ class Preferences(BaseModel):
     keep_together: bool | None = None
     overnight_ok: bool | None = None
     prefers_refund: bool | None = None
+    direct_only: bool | None = None  # only a direct flight, no change of plane
     clear_deadline: bool = False  # set to drop an earlier deadline
 
 
@@ -352,6 +353,7 @@ def _booking(sim: Simulation, pnr: str) -> dict:
             "keep_together": g.keep_together,
             "overnight_ok": g.overnight_ok,
             "prefers_refund": g.prefers_refund,
+            "direct_only": g.direct_only,
         },
         "assignment": None
         if ad is None

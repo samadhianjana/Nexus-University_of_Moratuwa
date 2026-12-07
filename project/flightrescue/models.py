@@ -42,6 +42,7 @@ class PassengerGroup:
     prefers_refund: bool = False
     delay_cost_per_min: float = 1.0
     priority_class: str = "standard"
+    direct_only: bool = False  # the passenger accepts only a direct flight, no change of plane
 
     def to_dict(self) -> dict:
         return asdict(self)

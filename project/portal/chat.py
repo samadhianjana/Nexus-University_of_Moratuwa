@@ -20,7 +20,7 @@ from .client import ExchangeError, FlightRescueClient
 from .llm import ChatModel, LLMError
 
 MAX_TOOL_STEPS = 6
-QUICK_REPLIES = ["Show me other flights", "I need to arrive by 18:00", "I need wheelchair assistance", "I'd like a refund"]
+QUICK_REPLIES = ["Show me other flights", "I need to arrive by 18:00", "Direct flights only, please", "I need wheelchair assistance", "I'd like a refund"]
 
 
 @dataclass
@@ -102,6 +102,7 @@ TOOLS = [
                     "wheelchair_assistance": {"type": "boolean"},
                     "keep_group_together": {"type": "boolean"},
                     "overnight_ok": {"type": "boolean", "description": "Whether arriving after midnight is acceptable"},
+                    "direct_flights_only": {"type": "boolean", "description": "True if the passenger wants no connection (no change of plane)"},
                 },
             },
         },
@@ -213,7 +214,12 @@ class Assistant:
             if minutes is None:
                 raise ExchangeError(400, f"could not read the time '{kw['arrive_by']}'")
             prefs["deadline"] = minutes
-        for src, dst in (("wheelchair_assistance", "accessibility"), ("keep_group_together", "keep_together"), ("overnight_ok", "overnight_ok")):
+        for src, dst in (
+            ("wheelchair_assistance", "accessibility"),
+            ("keep_group_together", "keep_together"),
+            ("overnight_ok", "overnight_ok"),
+            ("direct_flights_only", "direct_only"),
+        ):
             if kw.get(src) is not None:
                 prefs[dst] = bool(kw[src])
         view = brand.booking_view(self.client.set_preferences(session.run_id, session.pnr, prefs))
@@ -375,6 +381,8 @@ class Assistant:
                 kw["wheelchair_assistance"] = True
             if re.search(r"together|family|kids|children", t):
                 kw["keep_group_together"] = True
+            if re.search(r"\bdirect\b|non-?stop|no (connection|stop|layover|change)", t):
+                kw["direct_flights_only"] = True
             if kw:
                 prefs = self.preferences(session, out, **kw)
                 views = self.options(session, out)
@@ -384,6 +392,7 @@ class Assistant:
                         f"arrive by {prefs['arrive_by']}" if prefs["arrive_by"] else "",
                         "wheelchair assistance" if prefs["wheelchair_assistance"] else "",
                         "keep your group together" if prefs["keep_group_together"] and "keep_group_together" in kw else "",
+                        "direct flights only" if prefs["direct_flights_only"] else "",
                     )
                     if s
                 )

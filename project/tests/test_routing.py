@@ -61,3 +61,66 @@ def test_direct_only_policy_never_books_a_connection():
     assert direct.metrics["hard_constraint_violations"] == 0
     with pytest.raises(ValueError):
         max_legs("two-stop")
+
+
+def test_passenger_who_wants_direct_refuses_a_connection():
+    from flightrescue.agents.passenger import PassengerCoalitionAgent
+    from flightrescue.bus import EventBus
+    from flightrescue.models import Itinerary, PassengerGroup
+
+    g = PassengerGroup("P1", 2, "ORD", "SFO", "AA100", 750, direct_only=True)
+    agent = PassengerCoalitionAgent(g, EventBus("t"))
+    assert agent.acceptable(Itinerary("P1", ["AA200"], 870))[0]
+    assert agent.acceptable(Itinerary("P1", ["AA301", "AA302"], 920)) == (False, "wants a direct flight")
+
+
+def test_portal_preference_direct_only_leaves_only_direct_options():
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from flightrescue.api.app import app
+
+    c = TestClient(app)
+    run_id = c.post("/api/runs", json={"seed": 3, "passengers": 30}).json()["run_id"]
+    for _ in range(100):
+        if c.get(f"/api/runs/{run_id}").json()["status"] == "finished":
+            break
+        time.sleep(0.1)
+    url = f"/api/runs/{run_id}/passengers/PNR0002"
+    assert c.post(f"{url}/preferences", json={"direct_only": True}).json()["preferences"]["direct_only"] is True
+    options = c.get(f"{url}/options?limit=6").json()["options"]
+    assert all(o["route"]["type"] == DIRECT for o in options)
+
+
+def test_chatbot_guided_mode_understands_direct_only():
+    from portal.chat import Assistant, Session
+
+    class Client:
+        prefs = None
+
+        def booking(self, run_id, pnr):
+            return BOOKING
+
+        def set_preferences(self, run_id, pnr, prefs):
+            Client.prefs = prefs
+            return BOOKING
+
+        def options(self, run_id, pnr, limit=3):
+            return []
+
+    s = Session("s1", "r1", "PNR0002")
+    Assistant(Client(), None).chat(s, "I only want a direct flight please")
+    assert Client.prefs.get("direct_only") is True
+
+
+BOOKING = {
+    "pnr": "PNR0002",
+    "passengers": 1,
+    "origin": "ORD",
+    "dest": "SFO",
+    "original_flight": {"flight_id": "AA100", "carrier": "AA", "origin": "ORD", "dest": "SFO", "dep_time": "08:00", "arr_time": "12:30", "cancelled": True},
+    "scheduled_arrival_time": "12:30",
+    "preferences": {"deadline_time": None, "accessibility": False, "keep_together": True, "overnight_ok": True, "direct_only": True},
+    "assignment": None,
+}
