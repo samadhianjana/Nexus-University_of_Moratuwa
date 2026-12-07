@@ -14,6 +14,7 @@ from .agents import (
     PassengerCoalitionAgent,
     RecoveryExchangeCoordinator,
 )
+from .agents.airline import PARTNER_POLICIES
 from .bus import EventBus, NetworkModel
 from .config import MARKET_SALES_PER_MINUTE, RUNS_DIR, ObjectiveWeights, ProtocolConfig
 from .data.generator import (
@@ -66,6 +67,11 @@ class RunOptions:
     weather_passengers_per_flight: int = 40  # passengers on each additional cancelled nonstop
     weather_clears_at: int = 22 * 60  # when airlines can add recovery flights
     recovery_flights_per_carrier: int = 1  # recovery flights each carrier adds when the weather clears
+    # Gap 3: each airline's private partner policy, e.g. {"UA": "refuse", "WN": "own_first"} (default "accept").
+    airline_policies: dict[str, str] = field(default_factory=dict)
+    # Interline seat ledger from earlier disruptions: {"UA->AA": 40} = UA's passengers took 40 seats on AA, so UA
+    # owes AA and may not refuse partner passengers until that is repaid.
+    interline_ledger: dict[str, int] = field(default_factory=dict)
 
 
 class Simulation:
@@ -102,6 +108,11 @@ class Simulation:
         sc = self.scenario
         for f in sc.flights.values():
             self.holds.register_flight(f.flight_id, f.seats_free)
+        for carrier, policy in opts.airline_policies.items():  # written into the airline's own private costs
+            if policy not in PARTNER_POLICIES:
+                raise ValueError(f"unknown partner policy {policy!r} for {carrier}; use one of {PARTNER_POLICIES}")
+            if carrier in sc.airline_costs:
+                sc.airline_costs[carrier]["partner_policy"] = policy
 
         self.airport = AirportConnectionAgent(self.bus, sc.min_connection)
         self.airlines = {
@@ -130,6 +141,11 @@ class Simulation:
             opts.protocol,
             original_carrier=sc.flights[sc.disrupted_flight].carrier,
         )
+        for key, n in opts.interline_ledger.items():
+            a, sep, b = key.partition("->")
+            if not sep or not a or not b or a == b or int(n) < 0:
+                raise ValueError(f"bad ledger entry {key!r}={n!r}; use 'UA->AA': seats")
+        self.coordinator.prior_ledger = {k: int(n) for k, n in opts.interline_ledger.items()}
         self.coordinator.on_round_start = self._round_start
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
@@ -365,7 +381,41 @@ class Simulation:
         ) | {"passengers_misconnected": self.passengers_misconnected}
         metrics["weather_flights_cancelled"] = len(disrupted_flights(sc)) if self.weather else 0
         metrics.setdefault("voucher_passengers", self.coordinator.vouchers_paid()[0])
+        metrics.update(self._refusal_metrics())
         return metrics
+
+    def _refusal_metrics(self) -> dict:
+        """Gap 3: what airlines' partner refusals cost, and how reciprocity was enforced."""
+        c, groups = self.coordinator, self.scenario.groups
+        return {
+            "partner_seats_withheld": sum(a.partner_seats_withheld for a in self.airlines.values()),
+            "passengers_blocked_by_refusal": sum(groups[p].size for p, kept in c.partner_blocked.items() if kept),
+            "passengers_stranded_by_refusal": sum(
+                groups[p].size
+                for p, a in c.assignments.items()
+                if a.status == "stranded" and a.note.startswith("partner refused")
+            ),
+            "offers_breaking_reciprocity": c.offers_breaking_reciprocity,
+            "passengers_second_chance": sum(groups[p].size for p in c.second_chance_pnrs),
+            # of those, groups that now have a plan (booked, or waiting for the controller)
+            "passengers_rescued_second_chance": sum(
+                groups[p].size
+                for p in c.second_chance_pnrs
+                if c.assignments.get(p) is not None and c.assignments[p].status in ("rebooked", "pending_approval")
+            ),
+        }
+
+    def set_airline_policy(self, carrier: str, policy: str) -> list[str]:
+        """An airline changes its own partner policy during a live run (it decides, in its private costs). Groups
+        it refused get a second chance at once. Returns the PNRs renegotiated."""
+        if policy not in PARTNER_POLICIES:
+            raise ValueError(f"unknown partner policy {policy!r}; use one of {PARTNER_POLICIES}")
+        if carrier not in self.airlines:
+            raise ValueError(f"unknown airline {carrier!r}")
+        self.scenario.airline_costs[carrier]["partner_policy"] = policy
+        retried = self.coordinator.second_chance()
+        self.refresh_results()
+        return retried
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
         """Decide every pending approval request, as a controller would, then recompute the metrics.
@@ -373,10 +423,14 @@ class Simulation:
         A batch run has no human to answer, so escalated plans would stay "pending" and count as
         unrecovered. The benchmark calls this with approve=True. Returns the number decided.
         """
-        decided = sum(
-            self.coordinator.decide(req.approval_id, approve, controller, "automatic decision")
-            for req in self.approvals.list("pending")
-        )
+        decided = 0
+        for _ in range(4):  # approvals can change the interline ledger and give refused groups a second chance
+            pending = self.approvals.list("pending")
+            if not pending:
+                break
+            decided += sum(self.coordinator.decide(req.approval_id, approve, controller, "automatic decision") for req in pending)
+            if self.status == "finished":
+                self.coordinator.second_chance()
         if decided:
             self.refresh_results()
         return decided
@@ -386,6 +440,7 @@ class Simulation:
         assignments, so the run history shows the outcome after the decision, not before it."""
         if self.status != "finished":
             return  # a running simulation computes its metrics when it ends
+        self.coordinator.second_chance()  # a decision may have made a refusing airline owe partners seats
         self.metrics = self._compute_metrics()
         self.persist()
 
@@ -423,9 +478,16 @@ class Simulation:
 
         if self.weather:
             self._weather_clears()
+        self.coordinator.second_chance()  # later rounds may have made a refusing airline owe partners seats
 
         self.metrics = self._compute_metrics()
-        self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))
+        self.bus.publish(
+            Message(
+                type=MessageType.RUN_FINISHED,
+                sender="simulator",
+                payload={**self.metrics, "interline_ledger": self.coordinator.ledger()},
+            )
+        )
         self.bus.close()
         if self.db is not None:
             self.persist()

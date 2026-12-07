@@ -59,6 +59,9 @@ class Offer:
     transfer_price: float
     hold_seconds: float
     version: int = 1
+    # Most of `seats` that may go to other carriers' passengers (the airline's private partner policy decides).
+    # None: any group may use every seat offered (an airline that accepts partner passengers freely).
+    partner_seats: int | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

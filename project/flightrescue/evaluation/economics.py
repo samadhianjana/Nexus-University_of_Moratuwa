@@ -26,19 +26,19 @@ def _param(sc: Scenario, carrier: str, key: str) -> float:
     return float(sc.airline_costs.get(carrier, {}).get(key, DEFAULT_COMMERCIAL[key]))
 
 
-def airline_economics(
+def carrier_flows(
     sc: Scenario,
     assignments: dict[str, Assignment],
     initial_free: dict[str, int],
     voucher_per_seat: dict[str, float] | None = None,
-) -> dict:
-    """Partner revenue, displacement cost and surplus over a plan, plus the interline seat ledger.
-
-    `initial_free`: free seats per flight before recovery (as generated). `voucher_per_seat`: compensation per
-    seat included in a group's itinerary price, which is passed to passengers, not airlines."""
+) -> dict[str, dict[str, float]]:
+    """Per carrier: partner revenue, displacement cost of the seats it gave, what its own passengers' partner
+    seats cost it ("paid"), and seats given to / taken from partners. Keys: revenue, displacement, paid, given,
+    taken (each carrier -> amount)."""
     voucher_per_seat = voucher_per_seat or {}
     revenue: dict[str, float] = defaultdict(float)
     displacement: dict[str, float] = defaultdict(float)
+    paid: dict[str, float] = defaultdict(float)  # transfer prices a carrier pays partners for its own passengers
     given: dict[str, int] = defaultdict(int)  # seats a carrier gave to other carriers' passengers
     taken: dict[str, int] = defaultdict(int)  # seats a carrier's passengers took on partners
     used: dict[str, int] = defaultdict(int)
@@ -66,8 +66,24 @@ def airline_economics(
                         load = min(1.0, (f.capacity - initial_free.get(f.flight_id, 0) + used[f.flight_id]) / max(1, f.capacity))
                     revenue[f.carrier] += leg_price
                     displacement[f.carrier] += base * factor * load**2
+                    paid[own] += leg_price
                 given[f.carrier] += n
                 taken[own] += n
+    return {"revenue": revenue, "displacement": displacement, "paid": paid, "given": given, "taken": taken}
+
+
+def airline_economics(
+    sc: Scenario,
+    assignments: dict[str, Assignment],
+    initial_free: dict[str, int],
+    voucher_per_seat: dict[str, float] | None = None,
+) -> dict:
+    """Partner revenue, displacement cost and surplus over a plan, plus the interline seat ledger.
+
+    `initial_free`: free seats per flight before recovery (as generated). `voucher_per_seat`: compensation per
+    seat included in a group's itinerary price, which is passed to passengers, not airlines."""
+    flows = carrier_flows(sc, assignments, initial_free, voucher_per_seat)
+    revenue, displacement, given, taken = flows["revenue"], flows["displacement"], flows["given"], flows["taken"]
     carriers = sorted(set(revenue) | set(displacement))
     surplus = {c: round(revenue[c] - displacement[c], 2) for c in carriers}
     return {

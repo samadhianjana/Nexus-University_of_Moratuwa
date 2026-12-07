@@ -65,6 +65,19 @@ class RecoveryExchangeCoordinator(Agent):
         # Seats still available under this round's offers. An airline decides how many seats to reveal,
         # so the exchange never places more than that on a flight in one round.
         self._offer_left: dict[str, int] = {}
+        # Of those, seats an airline lets other carriers' passengers use (its partner policy); a flight missing
+        # here has no partner limit.
+        self._partner_left: dict[str, int] = {}
+        self._refused: set[str] = set()  # flights whose airline sent PARTNER_REFUSAL this round
+        self.partner_blocked: dict[str, set[str]] = defaultdict(set)  # pnr -> carriers that kept seats from it
+        # Interline seat ledger from earlier disruptions: "UA->AA" = seats UA's passengers took on AA (UA owes AA).
+        # This run's booked partner seats are added on top (`ledger()`); an airline that owes seats may not refuse.
+        self.prior_ledger: dict[str, int] = {}
+        self.offers_breaking_reciprocity = 0
+        # Second chance: what the refusing airlines looked like when each group was stranded by a refusal
+        # (carrier, policy, seats owed), and the groups renegotiated since.
+        self._refusal_state: dict[str, tuple] = {}
+        self.second_chance_pnrs: set[str] = set()
         self.passengers_replanned = 0  # passengers whose plan was lost (cancellation, seat loss) and was made again
         self.seats_revealed: dict[str, int] = {}  # most seats any airline offered on each flight (what was disclosed)
         self._partial: dict[str, list[Itinerary]] = {}  # this round's itineraries too small for the whole group
@@ -111,6 +124,9 @@ class RecoveryExchangeCoordinator(Agent):
                 self._waitlist(pnr)
                 continue
             note = "passenger agent unreachable" if unreachable else "no feasible offer within round limit"
+            if not unreachable and self.partner_blocked.get(pnr):
+                note = "partner refused: " + ", ".join(sorted(self.partner_blocked[pnr]))
+                self._refusal_state[pnr] = self._refusers_now(pnr)
             self.assignments[pnr] = Assignment(pnr, "stranded", note=note)
 
     WAITLIST_NOTE = "no seats yet: waiting for capacity after the weather"
@@ -125,6 +141,7 @@ class RecoveryExchangeCoordinator(Agent):
         graph = build_flight_graph(self.flights.values())
         candidates: dict[str, list[list[Flight]]] = {}
         demand: dict[str, int] = defaultdict(int)
+        own_demand: dict[str, int] = defaultdict(int)  # of which wanted by the flight's own carrier's passengers
         for pnr in pnrs:
             g = self.passengers[pnr].group
             legs_list = [
@@ -135,41 +152,57 @@ class RecoveryExchangeCoordinator(Agent):
                 if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
             candidates[pnr] = legs_list
+            home = self._carrier_of(pnr)
             for legs in legs_list:
                 for f in legs:
                     demand[f.flight_id] += g.size
+                    if f.carrier == home:
+                        own_demand[f.flight_id] += g.size
 
         self.send(MessageType.CALL_FOR_CAPACITY, {"round": round_no, "groups": len(pnrs), "flights": len(demand)})
 
         reports = self._demand_reports(pnrs, round_no) if self.protocol.demand_feedback and round_no > 1 else {}
         offers: dict[str, Offer] = {}
+        self._refused = set()
         for airline in self.airlines.values():
             owned = {fid: n for fid, n in demand.items() if airline.owns(fid)}
             if not owned:
                 continue
-            for o in self._request_offers(airline, owned, round_no, reports.get(airline.carrier)):
+            own = {fid: own_demand.get(fid, 0) for fid in owned}
+            for o in self._request_offers(airline, owned, round_no, reports.get(airline.carrier), own):
                 offers[o.flight_id] = o
         self._quotes.update(offers)
         self._offer_left = {fid: o.seats for fid, o in offers.items()}
+        self._partner_left = {fid: o.partner_seats for fid, o in offers.items() if o.partner_seats is not None}
 
         # Passenger agents bid on itineraries whose every leg is offered
         bids: dict[str, list[Itinerary]] = {}
         offered: dict[str, list[Itinerary]] = {}
         for pnr in pnrs:
             agent = self.passengers[pnr]
+            home = self._carrier_of(pnr)
             its = []
             for legs in candidates[pnr]:
-                if all(f.flight_id in offers and offers[f.flight_id].seats >= agent.group.size for f in legs):
-                    its.append(
-                        Itinerary(
-                            pnr=pnr,
-                            flight_ids=[f.flight_id for f in legs],
-                            arrival=legs[-1].arr,
-                            carriers=[f.carrier for f in legs],
-                            price=sum(offers[f.flight_id].transfer_price for f in legs),
-                            tight_connections=self._tight(legs),
-                        )
+                if not all(f.flight_id in offers and offers[f.flight_id].seats >= agent.group.size for f in legs):
+                    # not offered at all because the airline refused partners on that flight
+                    self.partner_blocked[pnr] |= {
+                        f.carrier for f in legs if f.carrier != home and f.flight_id in self._refused and f.flight_id not in offers
+                    }
+                    continue
+                kept = {f.carrier for f in legs if self._room(f.flight_id, home) < agent.group.size}
+                if kept:  # offered, but the airline keeps those seats for its own passengers
+                    self.partner_blocked[pnr] |= kept
+                    continue
+                its.append(
+                    Itinerary(
+                        pnr=pnr,
+                        flight_ids=[f.flight_id for f in legs],
+                        arrival=legs[-1].arr,
+                        carriers=[f.carrier for f in legs],
+                        price=sum(offers[f.flight_id].transfer_price for f in legs),
+                        tight_connections=self._tight(legs),
                     )
+                )
             # itineraries with some, but not enough, seats offered: only a split could use them
             self._partial[pnr] = [
                 Itinerary(
@@ -181,8 +214,8 @@ class RecoveryExchangeCoordinator(Agent):
                     tight_connections=self._tight(legs),
                 )
                 for legs in candidates[pnr]
-                if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
-                and not all(offers[f.flight_id].seats >= agent.group.size for f in legs)
+                if all(f.flight_id in offers and self._room(f.flight_id, home) >= 1 for f in legs)
+                and not all(self._room(f.flight_id, home) >= agent.group.size for f in legs)
             ]
             unoffered = self._unoffered(pnr, candidates[pnr], offers, its) if self.protocol.demand_feedback else None
             answered, ranked = self._call_agent(agent, lambda: agent.bid(its, unoffered), round_no)
@@ -278,6 +311,8 @@ class RecoveryExchangeCoordinator(Agent):
             return "flight is cancelled"
         if o.seats <= 0 or o.seats > owned[o.flight_id]:
             return f"seats out of range (asked {owned[o.flight_id]}, offered {o.seats})"
+        if o.partner_seats is not None and not (0 <= o.partner_seats <= o.seats):
+            return f"partner seats out of range ({o.partner_seats} of {o.seats})"
         if not (o.transfer_price > 0) or o.transfer_price != o.transfer_price:
             return "invalid price"
         if o.hold_seconds <= 0:
@@ -325,21 +360,38 @@ class RecoveryExchangeCoordinator(Agent):
         return False, None
 
     def _request_offers(
-        self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int, report: dict[str, dict] | None = None
+        self,
+        airline: AirlineInventoryAgent,
+        owned: dict[str, int],
+        round_no: int,
+        report: dict[str, dict] | None = None,
+        own: dict[str, int] | None = None,
     ) -> list[Offer]:
+        """Ask one airline for offers. `own`: how many of the requested seats are for its own passengers, so its
+        partner policy can tell them from partners' (other carriers' totals are not sent). The airline also gets its
+        own debts from the interline ledger, never other airlines' balances."""
+        owes = self.debts(airline.carrier)
         if self.protocol.demand_feedback and round_no > 1:
             # The airline gets its own demand report and decides flight by flight where to release more seats
             # (and reserve seats at a premium); the exchange never sees the reserve or the inventory.
             report = {fid: r for fid, r in (report or {}).items() if fid in owned}
-            call = lambda: airline.respond_to_call(owned, feedback=report, allow_reserve=self.protocol.reserve_release)  # noqa: E731
+            call = lambda: airline.respond_to_call(  # noqa: E731
+                owned, feedback=report, allow_reserve=self.protocol.reserve_release, own_demand=own, ledger=owes
+            )
         else:
             # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so
             # it may release reserve seats at a premium on every flight.
             scarce = self.protocol.reserve_release and round_no > 1
-            call = lambda: airline.respond_to_call(owned, scarce=scarce)  # noqa: E731
+            call = lambda: airline.respond_to_call(owned, scarce=scarce, own_demand=own, ledger=owes)  # noqa: E731
+        seq = len(self.bus)
         ok, offers = self._call_agent(airline, call, round_no)
         if not ok:
             return []
+        self._refused |= {
+            m.payload.get("flight_id")
+            for m in self.bus.events_since(seq)
+            if m.type == MessageType.PARTNER_REFUSAL and m.sender == airline.agent_id
+        }
         accepted = []
         for o in offers:
             problem = self._offer_problem(airline, o, owned)
@@ -354,7 +406,33 @@ class RecoveryExchangeCoordinator(Agent):
             self._offer_versions[airline.carrier] = max(self._offer_versions.get(airline.carrier, 0), o.version)
             self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
             accepted.append(o)
-        return accepted
+        return self._check_reciprocity(airline, accepted, owes)
+
+    def _check_reciprocity(self, airline: AirlineInventoryAgent, offers: list[Offer], owes: dict[str, int]) -> list[Offer]:
+        """An airline that owes partners seats must open at least that many to them (or all it offers, if fewer).
+        The exchange keeps the ledger, so it checks this without seeing the airline's inventory. Offers that keep
+        seats from partners in breach of it are refused with OFFER_REJECTED."""
+        owed = max(owes.values(), default=0)
+        capped = [o for o in offers if o.partner_seats is not None]
+        if not owed or not capped:
+            return offers
+        opened = sum(o.seats if o.partner_seats is None else o.partner_seats for o in offers)
+        if opened >= min(sum(o.seats for o in offers), owed):
+            return offers
+        for o in capped:
+            self.offers_rejected += 1
+            self.offers_breaking_reciprocity += 1
+            self.send(
+                MessageType.OFFER_REJECTED,
+                {
+                    "carrier": o.carrier,
+                    "flight_id": o.flight_id,
+                    "offer_id": o.offer_id,
+                    "reason": f"breaks reciprocity: owes partners {owed} seats, opened {opened}",
+                },
+                recipient=airline.agent_id,
+            )
+        return [o for o in offers if o.partner_seats is None]
 
     def _connection_ok(self, inbound: Flight, outbound: Flight) -> bool:
         """The airport's rules (minimum connection time, curfews, slots) and the optional limit on the wait at the hub."""
@@ -427,9 +505,122 @@ class RecoveryExchangeCoordinator(Agent):
                     return f"economy seat cap: {carrier} {used}+{group.size} > {cap_seats}"
         return ""
 
-    def _use_offer(self, it: Itinerary, seats: int) -> None:
+    # ------------------------------------------------------------------ second chance after a refusal
+
+    _OPENNESS = {"refuse": 0, "own_first": 1, "accept": 2}
+
+    def _refusers_now(self, pnr: str) -> tuple:
+        """(carrier, partner policy, seats it owes partners) for each airline that refused this group."""
+        ledger = self.ledger()
+        return tuple(
+            (c, self.airlines[c].partner_policy, sum(self.debts(c, ledger).values()))
+            for c in sorted(self.partner_blocked.get(pnr, ()))
+            if c in self.airlines
+        )
+
+    def _reopened(self, before: tuple, now: tuple) -> list[str]:
+        """Airlines that refused a group and have become more open since: they owe partners more seats than
+        when the group was stranded, or their policy is softer."""
+        old = {c: (pol, owed) for c, pol, owed in before}
+        return [
+            c
+            for c, pol, owed in now
+            if c in old and (owed > old[c][1] or self._OPENNESS.get(pol, 2) > self._OPENNESS.get(old[c][0], 2))
+        ]
+
+    def second_chance(self) -> list[str]:
+        """A refusal is not final. Groups left stranded by a partner refusal are renegotiated, through the normal
+        protocol, once an airline that refused them has become more open: it now owes partners seats (the ledger
+        changed, e.g. after the controller approved its own passengers' partner seats) or it softened its policy.
+        A group is retried only when something changed, so the same refusal never loops. Sends RENEGOTIATION.
+        Returns the PNRs renegotiated."""
+        retry, why = [], set()
+        for pnr, a in sorted(self.assignments.items()):
+            if a.status != "stranded" or pnr not in self._refusal_state:
+                continue
+            opened = self._reopened(self._refusal_state[pnr], self._refusers_now(pnr))
+            if opened:
+                retry.append(pnr)
+                why |= set(opened)
+        if not retry:
+            return []
+        self.send(
+            MessageType.RENEGOTIATION,
+            {
+                "groups": len(retry),
+                "passengers": sum(self.passengers[p].group.size for p in retry),
+                "carriers": sorted(why),
+                "reason": "an airline that refused them now owes partners seats or changed its policy",
+            },
+        )
+        for pnr in retry:
+            del self.assignments[pnr]
+            self._refusal_state.pop(pnr, None)
+            self.second_chance_pnrs.add(pnr)
+        self.recover(retry, self._not_before)
+        return retry
+
+    def ledger(self) -> dict[str, int]:
+        """Seats each carrier's passengers have taken on each partner: the prior ledger plus this run's bookings."""
+        out: dict[str, int] = defaultdict(int)
+        for k, n in self.prior_ledger.items():
+            out[k] += n
+        for pnr, a in self.assignments.items():
+            if a.status != "rebooked":
+                continue
+            home = self._carrier_of(pnr)
+            for it, n in a.pieces(self.passengers[pnr].group.size):
+                for carrier in dict.fromkeys(self.flights[f].carrier for f in it.flight_ids):
+                    if carrier != home:
+                        out[f"{home}->{carrier}"] += n
+        return dict(out)
+
+    def debts(self, carrier: str, ledger: dict[str, int] | None = None) -> dict[str, int]:
+        """Net seats `carrier` owes each partner (taken from it minus given to it), only the positive ones."""
+        ledger = self.ledger() if ledger is None else ledger
+        out = {}
+        for key, n in ledger.items():
+            a, _, b = key.partition("->")
+            if a == carrier and b:
+                owed = n - ledger.get(f"{b}->{a}", 0)
+                if owed > 0:
+                    out[b] = owed
+        return out
+
+    def _room(self, fid: str, home: str) -> int:
+        """Seats left this round on a flight for a group booked with `home`: what the airline offered, and for
+        another carrier's passengers no more than the airline lets partners use."""
+        left = self._offer_left.get(fid, 0)
+        f = self.flights.get(fid)
+        if f is not None and f.carrier != home and fid in self._partner_left:
+            left = min(left, self._partner_left[fid])
+        return left
+
+    def _partner_block(self, group, it: Itinerary) -> str:
+        """Reason an itinerary uses seats an airline keeps for its own passengers, or "" if it is fine."""
+        home = self._carrier_of(group.pnr)
+        for fid in it.flight_ids:
+            f = self.flights[fid]
+            if f.carrier != home and fid in self._partner_left and self._partner_left[fid] < group.size:
+                self.partner_blocked[group.pnr].add(f.carrier)
+                return f"{f.carrier} keeps {fid} for its own passengers"
+        return ""
+
+    def _quote_block(self, pnr: str, flight_ids: list[str], size: int) -> str:
+        """Self-service and controller changes: the latest offer on a partner leg must let partners use the seats."""
+        home = self._carrier_of(pnr)
+        for fid in flight_ids:
+            q = self._quotes.get(fid)
+            if q is not None and q.carrier != home and q.partner_seats is not None and q.partner_seats < size:
+                return f"{q.carrier} keeps {fid} for its own passengers"
+        return ""
+
+    def _use_offer(self, it: Itinerary, seats: int, pnr: str | None = None) -> None:
+        home = self._carrier_of(pnr) if pnr is not None else None
         for fid in it.flight_ids:
             self._offer_left[fid] -= seats
+            if fid in self._partner_left and home is not None and self.flights[fid].carrier != home:
+                self._partner_left[fid] -= seats
 
     VOUCHER_OPTIONS = 3  # compensated itineraries a group may bid on
 
@@ -480,14 +671,16 @@ class RecoveryExchangeCoordinator(Agent):
         use: dict[str, list[tuple[int, Itinerary]]] = defaultdict(list)
         chosen: dict[str, list[tuple[Itinerary, cp_model.IntVar]]] = {}
         terms = []
+        partner_use: dict[str, list[tuple[int, cp_model.IntVar]]] = defaultdict(list)
         for pnr in pnrs:
             group = self.passengers[pnr].group
+            home = self._carrier_of(pnr)
             opts = bids.get(pnr, [])[: self.MATCH_OPTIONS]
             if not opts:
                 continue
             xs = []
             for k, it in enumerate(opts):
-                if any(self._offer_left.get(f, 0) < group.size for f in it.flight_ids):
+                if any(self._room(f, home) < group.size for f in it.flight_ids):
                     continue
                 x = m.NewBoolVar(f"x_{pnr}_{k}")
                 xs.append((it, x))
@@ -495,6 +688,8 @@ class RecoveryExchangeCoordinator(Agent):
                 terms.append(round((itinerary_cost(group, it, self.weights) - self.weights.stranded * group.size) * 100) * x)
                 for f in it.flight_ids:
                     use[f].append((group.size, x))
+                    if f in self._partner_left and self.flights[f].carrier != home:
+                        partner_use[f].append((group.size, x))
             if xs:
                 m.AddAtMostOne(x for _, x in xs)
                 chosen[pnr] = xs
@@ -502,6 +697,8 @@ class RecoveryExchangeCoordinator(Agent):
             return {}
         for f, users in use.items():
             m.Add(sum(size * x for size, x in users) <= self._offer_left.get(f, 0))
+        for f, users in partner_use.items():  # other carriers' passengers: within the airline's partner seats
+            m.Add(sum(size * x for size, x in users) <= self._partner_left[f])
         m.Minimize(sum(terms))
         solver = cp_model.CpSolver()
         solver.parameters.num_search_workers = 1  # repeatable
@@ -523,7 +720,7 @@ class RecoveryExchangeCoordinator(Agent):
                 # Earlier groups this round used up what the airline chose to reveal on a leg.
                 self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": "offered seats used up this round"})
                 continue
-            blocked = self._economy_block(group, it)
+            blocked = self._partner_block(group, it) or self._economy_block(group, it)
             if blocked:
                 self.send(MessageType.REJECT, {"pnr": pnr, "flights": it.flight_ids, "reason": blocked})
                 continue
@@ -551,7 +748,7 @@ class RecoveryExchangeCoordinator(Agent):
 
             delay = max(0, it.arrival - group.scheduled_arrival)
             if needs_approval:
-                self._use_offer(it, group.size)
+                self._use_offer(it, group.size, pnr)
                 req = self.approvals.add(
                     pnr,
                     reason=f"cost {it.price * group.size:.0f} exceeds threshold",
@@ -565,7 +762,7 @@ class RecoveryExchangeCoordinator(Agent):
                 return True
 
             if self.holds.commit(hold_id):
-                self._use_offer(it, group.size)
+                self._use_offer(it, group.size, pnr)
                 self.assignments[pnr] = Assignment(pnr, "rebooked", it, delay)
                 self._hold_by_pnr[pnr] = hold_id
                 self.send(
@@ -586,7 +783,8 @@ class RecoveryExchangeCoordinator(Agent):
         group = agent.group
         candidates = list(ranked) + [it for it in self._partial.get(pnr, []) if it.flight_ids not in [r.flight_ids for r in ranked]]
         ranked = candidates
-        seats_left = [(it, min(self._offer_left.get(f, 0) for f in it.flight_ids)) for it in candidates]
+        home = self._carrier_of(pnr)
+        seats_left = [(it, min(self._room(f, home) for f in it.flight_ids)) for it in candidates]
         proposal = agent.propose_split(seats_left)
         if not proposal:
             return False
@@ -596,7 +794,7 @@ class RecoveryExchangeCoordinator(Agent):
         for it, n in parts:
             for fid in it.flight_ids:
                 legs[fid] += n
-        if any(n > self._offer_left.get(fid, 0) for fid, n in legs.items()):
+        if any(n > self._room(fid, home) for fid, n in legs.items()):
             # parts sharing a leg together need more seats on it than the airline offered this round
             self.send(MessageType.REJECT, {"pnr": pnr, "reason": "split needs more seats than offered on a shared leg"})
             return False
@@ -612,7 +810,7 @@ class RecoveryExchangeCoordinator(Agent):
                 self.send(MessageType.RELEASE, {"pnr": pnr, "hold_id": hold_id, "reason": "constraint violation in split"})
                 return False
         for it, n in parts:
-            self._use_offer(it, n)
+            self._use_offer(it, n, pnr)
         delay = max(max(0, it.arrival - group.scheduled_arrival) for it, _ in parts)
         req = self.approvals.add(
             pnr,
@@ -697,6 +895,9 @@ class RecoveryExchangeCoordinator(Agent):
             return False, "unknown flight in the new plan"
         if any(fid not in self._quotes for fid in flight_ids):
             return False, "no airline offer exists for one of those flights"
+        refused = self._quote_block(req.pnr, flight_ids, group.size)
+        if refused:
+            return False, refused
         it = Itinerary(
             pnr=req.pnr,
             flight_ids=list(flight_ids),
@@ -807,7 +1008,8 @@ class RecoveryExchangeCoordinator(Agent):
         for airline in self.airlines.values():
             owned = {fid: n for fid, n in demand.items() if airline.owns(fid)}
             if owned:
-                for o in self._request_offers(airline, owned, 0):
+                own = {fid: (n if airline.carrier == self._carrier_of(pnr) else 0) for fid, n in owned.items()}
+                for o in self._request_offers(airline, owned, 0, own=own):
                     offers[o.flight_id] = o
         self._quotes.update(offers)
         its = [
@@ -822,6 +1024,7 @@ class RecoveryExchangeCoordinator(Agent):
             for legs in legs_list
             if all(f.flight_id in offers and offers[f.flight_id].seats >= group.size for f in legs)
             and all(self.holds.free_seats(f.flight_id) >= group.size for f in legs)
+            and not self._quote_block(pnr, [f.flight_id for f in legs], group.size)
         ]
         if agent.active:
             ranked = [it for it in its if agent.acceptable(it)[0]]
@@ -852,6 +1055,9 @@ class RecoveryExchangeCoordinator(Agent):
             return False, "unknown flight in the new plan"
         if any(fid not in self._quotes for fid in flight_ids):
             return False, "no airline offer exists for one of those flights"
+        refused = self._quote_block(pnr, flight_ids, group.size)
+        if refused:
+            return False, refused
         it = Itinerary(
             pnr=pnr,
             flight_ids=list(flight_ids),
