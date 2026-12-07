@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .models import Assignment, Flight, Itinerary, PassengerGroup
+from .routing import MAX_CONNECTIONS
 
 
 @dataclass
@@ -53,6 +54,8 @@ class ConstraintVerifier:
         legs = [self.flights.get(fid) for fid in it.flight_ids]
         if any(f is None for f in legs):
             return v + [Violation("unknown_flight", str(it.flight_ids))]
+        if len(legs) - 1 > MAX_CONNECTIONS:
+            v.append(Violation("max_connections", f"{group.pnr}: {len(legs) - 1} changes of plane > {MAX_CONNECTIONS}"))
         for f in legs:
             if f.cancelled:
                 v.append(Violation("cancelled_flight", f.flight_id))

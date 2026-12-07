@@ -4,7 +4,7 @@ import {
   KINDS,
   OUTCOME_TEXT,
   PAX_STATUS,
-  STEPS,
+  SELF_SERVICE,
   arrowLabel,
   beatsOf,
   cast,
@@ -14,10 +14,12 @@ import {
   mins,
   narrate,
   noteOf,
+  roundName,
   roundsOf,
   skeleton,
   stageOf,
   stateAt,
+  stepInfo,
   stepOf,
 } from "../lib/replay.js";
 
@@ -129,7 +131,9 @@ export default function RecoveryReplay({ events }) {
   const st = useMemo(() => stateAt(events, pos), [events, pos]);
   const last = pos > 0 ? events[pos - 1] : null;
   const round = pos > 0 ? rounds[pos - 1] : 1;
-  const finished = !!st.finished;
+  // After the run, passengers may act through the portal: that phase plays like a round of its own.
+  const selfService = round === SELF_SERVICE;
+  const finished = !!st.finished && !selfService;
   const curStage = last ? stageOf(steps[pos - 1]) : 0;
   const roundList = useMemo(() => [...new Set(rounds)], [rounds]);
 
@@ -335,14 +339,21 @@ export default function RecoveryReplay({ events }) {
           </span>
         </div>
         <div className="rr-tabs" role="group" aria-label="Jump to a round">
-          {roundList.map((r) => (
-            <button key={r} className={!finished && round === r ? "on" : ""} onClick={() => goRound(r)}>
-              Round {r}
-            </button>
-          ))}
+          {roundList
+            .filter((r) => r !== SELF_SERVICE)
+            .map((r) => (
+              <button key={r} className={!finished && round === r ? "on" : ""} onClick={() => goRound(r)}>
+                {roundName(r)}
+              </button>
+            ))}
           {events.some((e) => e.type === "RUN_FINISHED") && (
             <button className={finished ? "on" : ""} onClick={goOutcome}>
               Outcome
+            </button>
+          )}
+          {roundList.includes(SELF_SERVICE) && (
+            <button className={selfService ? "on" : ""} onClick={() => goRound(SELF_SERVICE)} title="Passengers acting through the airline's portal or chatbot after recovery">
+              {roundName(SELF_SERVICE)}
             </button>
           )}
           <button className="rr-icon" onClick={toggleFullscreen} aria-label="Full screen" title="Full screen">
@@ -368,8 +379,7 @@ export default function RecoveryReplay({ events }) {
             {/* step rows */}
             {rows.list.map((row) => {
               const state = stepState(row.step);
-              const info = STEPS[row.step - 1];
-              const title = row.step === 1 && round > 1 ? info.later : info.title;
+              const title = stepInfo(row.step, round).title;
               return (
                 <g key={row.step}>
                   <rect x="8" y={row.top} width={W - 16} height={row.h} rx="8" className={`rr-row ${state}`} />
@@ -567,14 +577,14 @@ function StepCard({ round, step, nextStep, nextRound, finished, lastStep }) {
     );
   }
   if (nextStep != null && nextStep >= 1 && nextStep <= 7) {
-    const info = STEPS[nextStep - 1];
+    const info = stepInfo(nextStep, nextRound);
     return (
       <div className="rr-stepcard paused">
         <div className="rr-eyebrow">
-          Paused · next: {nextRound !== round ? `round ${nextRound}, ` : ""}step {nextStep} of 7
+          Paused · next: {nextRound !== round ? `${roundName(nextRound).toLowerCase()}, ` : ""}step {nextStep} of 7
         </div>
-        <h3>{nextStep === 1 ? info.later : info.title}</h3>
-        <p>{nextStep === 1 ? info.laterText : info.text}</p>
+        <h3>{info.title}</h3>
+        <p>{info.text}</p>
         <div className="rr-hint">Press play to watch this step.</div>
       </div>
     );
@@ -588,15 +598,14 @@ function StepCard({ round, step, nextStep, nextRound, finished, lastStep }) {
       </div>
     );
   }
-  const info = STEPS[step - 1];
-  const later = step === 1 && round > 1;
+  const info = stepInfo(step, round);
   return (
     <div className="rr-stepcard">
       <div className="rr-eyebrow">
-        Round {round} · step {step} of 7
+        {roundName(round)} · step {step} of 7
       </div>
-      <h3>{later ? info.later : info.title}</h3>
-      <p>{later ? info.laterText : info.text}</p>
+      <h3>{info.title}</h3>
+      <p>{info.text}</p>
     </div>
   );
 }
@@ -696,7 +705,7 @@ function Details({ follow, focus, st, events, pos, onJump }) {
           <b>{follow}</b>
           <span>
             {g ? `${g.size} passengers · ${PAX_STATUS[g.status].label}` : "no messages yet"}
-            {g?.flights?.length ? ` · ${g.flights.join(" → ")}` : ""}
+            {g?.flights?.length ? ` · ${g.flights.join(" → ")} (${g.flights.length > 1 ? "1 stop" : "direct"})` : ""}
           </span>
         </div>
         <Story items={story.slice(-14)} events={events} onJump={onJump} />
@@ -735,8 +744,8 @@ function Details({ follow, focus, st, events, pos, onJump }) {
   if (focus && focus !== "pax" && focus !== "hub") {
     const wanted = {
       verifier: (e) => e.type === "CONSTRAINT_CHECK" && !e.payload?.ok,
-      human: (e) => ["ESCALATION", "HUMAN_DECISION", "PLAN_MODIFIED"].includes(e.type),
-      ops: (e) => stepOf(e) === 1,
+      human: (e) => ["ESCALATION", "HUMAN_DECISION", "PLAN_MODIFIED"].includes(e.type) && !String(e.payload?.by ?? "").startsWith("passenger"),
+      ops: (e) => stepOf(e) === 1 && e.type !== "PASSENGER_REQUEST",
     }[focus];
     const items = [];
     for (let i = 0; i < pos; i++) if (wanted?.(events[i])) items.push(i);
@@ -747,8 +756,14 @@ function Details({ follow, focus, st, events, pos, onJump }) {
 }
 
 function Story({ items, events, onJump }) {
+  // The list scrolls; keep the newest message in view as the replay moves on.
+  const ref = useRef(null);
+  const newest = items[items.length - 1];
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [newest]);
   return (
-    <ol className="rr-story">
+    <ol className="rr-story" ref={ref}>
       {items.map((i) => (
         <li key={i}>
           <button onClick={() => onJump(i)} title="Replay from this message">

@@ -20,7 +20,9 @@ ASSISTED_CONNECTION_RISK = 2.0  # an assisted transfer is twice as likely to go 
 def itinerary_cost(group: PassengerGroup, it: Itinerary, w: ObjectiveWeights) -> float:
     """Contribution of one rebooking to J(R). Lower is better."""
     delay = max(0, it.arrival - group.scheduled_arrival)
-    connection_risk = (len(it.flight_ids) - 1) * (ASSISTED_CONNECTION_RISK if group.accessibility else 1.0)
+    # a tight change of plane (little slack if the first flight is late) counts as one more connection
+    risky = len(it.flight_ids) - 1 + it.tight_connections
+    connection_risk = risky * (ASSISTED_CONNECTION_RISK if group.accessibility else 1.0)
     return (
         w.delay * delay * group.size
         + w.cost * it.price * group.size

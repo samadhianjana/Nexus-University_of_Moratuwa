@@ -13,11 +13,13 @@ const TYPE_CLASS = {
   RETRY: "warn",
   AGENT_RECOVERED: "good",
   SEAT_LOSS: "bad",
+  FLIGHT_DELAYED: "bad",
   PLAN_MODIFIED: "human",
   AIRLINE_OFFER: "info",
   CALL_FOR_CAPACITY: "info",
   DEMAND_REPORT: "info",
   OFFER_REJECTED: "bad",
+  PASSENGER_REQUEST: "info",
 };
 
 function summary(e) {
@@ -25,10 +27,17 @@ function summary(e) {
   if (e.type === "DEMAND_REPORT")
     return `to ${p.carrier}: ${p.unmet_seats} seats still wanted on ${p.short_flights} flights, ${p.unwanted_flights} offered flights unused`;
   if (e.type === "OFFER_REJECTED") return `${p.carrier} ${p.flight_id}: ${p.reason}`;
+  if (e.type === "FLIGHT_DELAYED")
+    return `${p.flight_id} ${p.route ?? ""} lands ${p.minutes} min late: ${p.missed_connections} groups miss their connection, ${p.connections_kept} still connect`;
+  if (e.type === "PASSENGER_REQUEST")
+    return `${p.pnr} via ${p.by === "passenger-chat" ? "chatbot" : "portal"}: ${p.action}${Array.isArray(p.flights) ? ` ${p.flights.join(" → ")}` : ""}${p.fields?.length ? ` (${p.fields.join(", ")})` : ""}`;
+  if (e.type === "CALL_FOR_CAPACITY" && p.self_service) return `self-service for ${p.self_service}: ${p.flights} flights`;
   if (p.agent) return `${p.agent} round ${p.round ?? "?"}${p.attempt ? ` attempt ${p.attempt}` : ""}${p.reason ? ` (${p.reason})` : ""}`;
   if (p.seats_lost != null) return `${p.flight_id} lost ${p.seats_lost} seats, ${p.affected_pnrs} groups replanned`;
   if (p.from && p.to) return `${p.pnr}: ${p.from.join(" → ")} changed to ${p.to.join(" → ")} by ${p.by}`;
-  if (Array.isArray(p.flights)) return `${p.pnr ?? ""} ${p.flights.join(" → ")}${p.reason ? ` (${p.reason})` : ""}`;
+  if (Array.isArray(p.flights))
+    return `${p.pnr ?? ""} ${p.flights.join(" → ")}${p.route ? `, ${p.route}` : ""}${p.reason ? ` (${p.reason})` : ""}`;
+  if (e.type === "COMMIT" && p.approved_by) return `${p.pnr} approved by ${p.approved_by}${p.route ? `, ${p.route}` : ""}`;
   if (p.voucher != null) return `${p.pnr} asks ${p.voucher} to accept an overnight flight`;
   if (p.flight_id) return `${p.flight_id} ${p.route ?? ""} ${p.seats != null ? `${p.seats} seats @ ${p.transfer_price}` : ""}`;
   if (p.pnr) return `${p.pnr}${p.reason ? `: ${p.reason}` : ""}`;

@@ -65,6 +65,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             failed_airline_round=args.failed_airline_round,
             seat_loss_events=args.seat_loss_events,
             seat_loss_fraction=args.seat_loss_fraction,
+            inbound_delay_events=args.late_first_legs,
+            inbound_delay_minutes=args.late_minutes,
             preferences=args.preferences,
             failed_passenger_fraction=args.failed_passengers,
             hub_cancellations=args.hub_cancellations,
@@ -77,6 +79,9 @@ def cmd_simulate(args: argparse.Namespace) -> None:
                 economy_price_cap=args.economy_price_cap,
                 background_sales_per_minute=args.market_sales,
                 matching=args.matching,
+                max_connections=args.max_connections,
+                safe_connections=not args.no_safe_connections,
+                max_layover_minutes=args.max_layover,
                 reserve_release=not args.no_reserve_release,
                 demand_feedback=args.demand_feedback,
                 vouchers=not args.no_vouchers,
@@ -171,7 +176,9 @@ def main() -> None:
     r.add_argument("--failed-airline-round", type=int, default=1, help="round in which that airline goes silent")
     r.add_argument("--seat-loss-events", type=int, default=0, help="busy flights that lose seats after round 1")
     r.add_argument("--seat-loss-fraction", type=float, default=0.5, help="share of the rebooked seats each such flight loses")
-    r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible"], help="passenger flexibility")
+    r.add_argument("--late-first-legs", type=int, default=0, help="booked first legs announced late after round 1 (missed connections)")
+    r.add_argument("--late-minutes", type=int, default=60, help="how late each such flight lands")
+    r.add_argument("--preferences", default="mixed", choices=["mixed", "strict", "flexible", "direct_pref"], help="passenger flexibility")
     r.add_argument("--failed-passengers", type=float, default=0.0, help="share of passenger agents that never answer")
     r.add_argument("--priority", default="default", choices=["default", "largest_first", "deadline_first", "fifo"])
     r.add_argument("--economy-seat-cap", type=int, default=None, help="max seats on one economy interline partner")
@@ -180,6 +187,19 @@ def main() -> None:
     r.add_argument("--outage-minutes", type=int, default=0, help="the exchange is down this long when the disruption hits")
     r.add_argument("--market-sales", type=float, default=0.0, help="share of capacity other customers buy per minute meanwhile")
     r.add_argument("--matching", choices=["optimal", "greedy"], default="optimal", help="how each round matches groups to seats")
+    r.add_argument(
+        "--max-connections",
+        type=int,
+        choices=[0, 1],
+        default=1,
+        help="changes of plane offered: 1 = direct and one-stop transit flights, 0 = direct flights only",
+    )
+    r.add_argument(
+        "--no-safe-connections",
+        action="store_true",
+        help="rank connections by number only, without preferring ones with time to spare",
+    )
+    r.add_argument("--max-layover", type=int, default=None, metavar="MIN", help="longest wait allowed at a hub (default: no limit)")
     r.add_argument("--no-reserve-release", action="store_true", help="airlines never sell reserve seats")
     r.add_argument(
         "--demand-feedback",

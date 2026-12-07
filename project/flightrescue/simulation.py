@@ -37,6 +37,10 @@ class RunOptions:
     failed_passenger_fraction: float = 0.0  # share of passenger agents that never answer
     seat_loss_events: int = 0  # busiest flights that lose inventory after round 1
     seat_loss_fraction: float = 0.5  # share of the booked rebooked seats that disappear on each such flight
+    # Late first legs: after round 1, the flights carrying the most transit passengers on their first leg are
+    # announced late by this many minutes. Connections that no longer meet the hub's minimum are replanned.
+    inbound_delay_events: int = 0
+    inbound_delay_minutes: int = 60
     preferences: str = "mixed"  # passenger flexibility: "mixed", "strict" or "flexible" (data/generator.py)
     hub_cancellations: int = 1  # flights of different carriers cancelled at once (a hub-wide disruption)
     # The coordinator is down for this long when the disruption hits; it fails over after
@@ -104,6 +108,8 @@ class Simulation:
         self.coordinator.on_round_start = self._round_start
         self.coordinator.on_round_end = self._round_end
         self._seat_loss_done = False
+        self._delays_done = False
+        self.passengers_misconnected = 0  # passengers whose booked connection a late first flight broke
         self.seats_sold_to_market = 0  # free seats other customers bought during the negotiation
 
     # ------------------------------------------------------------------
@@ -169,9 +175,74 @@ class Simulation:
                 self.seats_sold_to_market += sold
 
     def _round_end(self, round_no: int) -> list[str]:
-        """Other customers' sales after every round; seat loss once, after the first round."""
+        """Other customers' sales after every round; seat loss and late first legs once, after the first round."""
         self._market_sales(round_no)
-        if round_no != 1 or self._seat_loss_done or self.opts.seat_loss_events <= 0:
+        if round_no != 1:
+            return []
+        lost = self._seat_loss()
+        return lost + [p for p in self._inbound_delays() if p not in lost]
+
+    def _inbound_delays(self) -> list[str]:
+        """Delay the first legs carrying the most transit passengers. A booking whose connection still meets the
+        hub's minimum connection time (plus the assisted-travel buffer) is kept; a direct or final-leg booking just
+        arrives later; a broken connection gives its seats back and the group is replanned. Returns those PNRs."""
+        if self._delays_done or self.opts.inbound_delay_events <= 0:
+            return []
+        self._delays_done = True
+        sc = self.scenario
+        late = self.opts.inbound_delay_minutes
+        missed: list[str] = []
+        delayed: set[str] = set()
+        for _ in range(self.opts.inbound_delay_events):
+            load = Counter()
+            for pnr, a in self.coordinator.assignments.items():
+                if a.status in ("rebooked", "pending_approval") and a.itinerary and len(a.itinerary.flight_ids) > 1:
+                    first = a.itinerary.flight_ids[0]
+                    if first not in delayed and pnr not in missed:
+                        load[first] += sc.groups[pnr].size
+            if not load:
+                break
+            fid = load.most_common(1)[0][0]
+            delayed.add(fid)
+            f = sc.flights[fid]
+            f.dep += late
+            f.arr += late
+            kept = broken = 0
+            for pnr, a in self.coordinator.assignments.items():
+                if a.status not in ("rebooked", "pending_approval") or not a.itinerary or pnr in missed:
+                    continue
+                if fid not in a.itinerary.flight_ids:
+                    continue
+                g = sc.groups[pnr]
+                legs = [sc.flights[x] for x in a.itinerary.flight_ids]
+                buffer = self.verifier.accessibility_buffer if g.accessibility else 0
+                connects = all(b.dep - x.arr >= self.airport.mct(x.dest) + buffer for x, b in zip(legs, legs[1:]))
+                if connects and (g.deadline is None or legs[-1].arr <= g.deadline):
+                    a.itinerary.arrival = legs[-1].arr  # later only if the delayed flight is the last leg
+                    a.delay_minutes = max(0, a.itinerary.arrival - g.scheduled_arrival)
+                    kept += len(legs) > 1
+                else:  # a broken connection, or a later arrival that now misses the group's deadline
+                    missed.append(pnr)
+                    if not connects:
+                        broken += 1
+                        self.passengers_misconnected += g.size
+            self.bus.publish(
+                Message(
+                    type=MessageType.FLIGHT_DELAYED,
+                    sender="simulator",
+                    payload={
+                        "flight_id": fid,
+                        "route": f"{f.origin}-{f.dest}",
+                        "minutes": late,
+                        "missed_connections": broken,
+                        "connections_kept": kept,
+                    },
+                )
+            )
+        return missed
+
+    def _seat_loss(self) -> list[str]:
+        if self._seat_loss_done or self.opts.seat_loss_events <= 0:
             return []
         self._seat_loss_done = True
         bumped: list[str] = []
@@ -231,7 +302,8 @@ class Simulation:
             self.verifier.audit(self.coordinator.assignments, sc.groups),
             len(self.bus),
             flights=sc.flights,
-        )
+            min_connection=sc.min_connection,
+        ) | {"passengers_misconnected": self.passengers_misconnected}
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
         """Decide every pending approval request, as a controller would, then recompute the metrics.
