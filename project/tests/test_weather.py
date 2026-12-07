@@ -1,9 +1,13 @@
 """Mass weather cancellation: next-day capacity, triage, waitlist and recovery flights."""
 
+import pytest
+
 from flightrescue.agents.airport import AirportConnectionAgent
 from flightrescue.bus import EventBus
 from flightrescue.data.generator import add_next_day_schedule, generate_scenario
+from flightrescue.messages import MessageType
 from flightrescue.models import Flight, Itinerary, PassengerGroup
+from flightrescue.simulation import RunOptions, Simulation
 from flightrescue.verifier import ConstraintVerifier
 
 
@@ -42,3 +46,31 @@ def test_next_day_departure_is_not_flagged_by_a_night_curfew():
     assert airport.flight_ok(morning)[0]
     assert "airport_curfew" in rules(night)  # 01:00 tomorrow really is in the curfew
     assert not airport.flight_ok(night)[0]
+
+
+@pytest.fixture(scope="module")
+def weather_run():
+    """One small weather run (seed 3, 10 passengers per extra cancelled nonstop), shared by the tests below."""
+    sim = Simulation(RunOptions(seed=3, weather_cancel_share=0.9, weather_passengers_per_flight=10, write_trace=False))
+    sim.run()
+    return sim
+
+
+def test_weather_cancels_most_hub_departures_and_every_passenger_has_an_outcome(weather_run):
+    sim = weather_run
+    meta = sim.scenario.meta["weather"]
+    assert meta["flights_cancelled"] == round(0.9 * meta["departures_in_window"])
+    notices = [e for e in sim.bus.events_since(0) if e.type == MessageType.DISRUPTION_NOTICE]
+    assert len(notices) == meta["flights_cancelled"]
+    assert all(e.payload.get("cause") == "weather" for e in notices)
+    assert any(p.startswith("W") for p in sim.scenario.groups)  # passengers of the extra cancelled nonstops
+    m = sim.metrics
+    counted = sum(m[k] for k in ("passengers_rebooked", "passengers_refund", "passengers_pending_approval", "passengers_stranded"))
+    assert counted == m["passengers_total"] == sum(g.size for g in sim.scenario.groups.values())
+    assert m["hard_constraint_violations"] == 0
+
+
+def test_default_run_has_no_weather():
+    sim = Simulation(RunOptions(seed=3, write_trace=False))
+    assert not sim.weather and "weather" not in sim.scenario.meta
+    assert not any(fid.endswith("D2") for fid in sim.scenario.flights)

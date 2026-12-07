@@ -15,7 +15,14 @@ from .agents import (
 )
 from .bus import EventBus, NetworkModel
 from .config import MARKET_SALES_PER_MINUTE, RUNS_DIR, ObjectiveWeights, ProtocolConfig
-from .data.generator import Scenario, apply_preferences, disrupted_flights, generate_scenario, recovery_start
+from .data.generator import (
+    Scenario,
+    add_weather_cancellations,
+    apply_preferences,
+    disrupted_flights,
+    generate_scenario,
+    recovery_start,
+)
 from .db import Database
 from .evaluation.metrics import compute_metrics
 from .holds import HoldStore
@@ -46,6 +53,13 @@ class RunOptions:
     weights: ObjectiveWeights = field(default_factory=ObjectiveWeights)
     protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     write_trace: bool = True
+    # Unexpected weather (off at 0): this share of today's hub departures in `weather_window` (minutes) is
+    # cancelled, tomorrow's flights are opened, and when the weather clears each carrier adds recovery flights.
+    weather_cancel_share: float = 0.0
+    weather_window: tuple[int, int] = (8 * 60, 20 * 60)
+    weather_passengers_per_flight: int = 40  # passengers on each additional cancelled nonstop
+    weather_clears_at: int = 22 * 60  # when airlines can add recovery flights
+    recovery_flights_per_carrier: int = 1  # recovery flights each carrier adds when the weather clears
 
 
 class Simulation:
@@ -61,6 +75,12 @@ class Simulation:
             ),
             opts.preferences,
         )
+        self.weather = opts.weather_cancel_share > 0
+        if self.weather:  # before holds, agents and the coordinator are built, so they all see the new schedule
+            add_weather_cancellations(
+                self.scenario, opts.weather_cancel_share, tuple(opts.weather_window), opts.weather_passengers_per_flight
+            )
+            apply_preferences(self.scenario, opts.preferences)  # the new groups get the same preference profile
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
@@ -108,19 +128,17 @@ class Simulation:
 
     # ------------------------------------------------------------------
 
-    def cancel_flight(self, flight_id: str) -> list[str]:
-        """Inject a cancellation. Returns the PNRs whose current plan used the flight."""
+    def cancel_flight(self, flight_id: str, cause: str | None = None) -> list[str]:
+        """Inject a cancellation. Returns the PNRs whose current plan used the flight.
+        `cause` (e.g. "weather", an extraordinary circumstance) is added to the notice when given."""
         f = self.scenario.flights[flight_id]
         f.cancelled = True
         affected = self.holds.release_flight(flight_id)
         self.holds.set_available(flight_id, 0)
-        self.bus.publish(
-            Message(
-                type=MessageType.DISRUPTION_NOTICE,
-                sender="simulator",
-                payload={"flight_id": flight_id, "route": f"{f.origin}-{f.dest}", "dep": f.dep, "affected_pnrs": len(affected)},
-            )
-        )
+        payload = {"flight_id": flight_id, "route": f"{f.origin}-{f.dest}", "dep": f.dep, "affected_pnrs": len(affected)}
+        if cause:
+            payload["cause"] = cause
+        self.bus.publish(Message(type=MessageType.DISRUPTION_NOTICE, sender="simulator", payload=payload))
         return affected
 
     def _round_start(self, round_no: int) -> None:
@@ -265,7 +283,7 @@ class Simulation:
             )
         )
         for fid in disrupted_flights(sc):  # one flight, or several carriers' flights in a hub-wide disruption
-            self.cancel_flight(fid)
+            self.cancel_flight(fid, cause="weather" if self.weather else None)
         start = recovery_start(sc)
         if self.opts.outage_minutes > 0:
             start += self._outage()
