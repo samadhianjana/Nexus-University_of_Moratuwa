@@ -70,7 +70,7 @@ function legRow(leg, cancelled = false) {
 function itinBlock(title, it, passengers) {
   return el("div", { class: "itin" },
     el("div", { class: "itin-title" }, el("span", {}, title),
-      el("span", {}, `${passengers} passenger${passengers > 1 ? "s" : ""} · ${it.connections ? `${it.connections} connection` : "Direct"} · arrives ${it.arrives}`)),
+      el("span", {}, `${passengers} passenger${passengers > 1 ? "s" : ""} · ${it.route_text} · arrives ${it.arrives}`)),
     it.legs.map(l => legRow(l)));
 }
 
@@ -138,7 +138,7 @@ function optionRow(o, onSelect) {
     el("div", {},
       el("div", { class: "o-main" }, `${o.summary} · arrives ${o.arrives}`, o.needs_check ? el("span", { class: "badge-check" }, "Quick approval") : null),
       el("div", { class: "o-sub" }, o.legs.map(l => `${l.airline}: ${l.from} ${l.departs} → ${l.to} ${l.arrives}`).join("  ·  "),
-        o.connections ? "" : "  ·  Direct")),
+        `  ·  ${o.route_text}`)),
     el("button", { class: "btn btn-primary btn-small", onclick: onSelect }, "Select"));
 }
 
@@ -188,7 +188,7 @@ function chatCard(card) {
   if (card.type === "options") {
     node = el("div", { class: "card" }, el("h4", {}, card.options.length ? "Alternatives for you" : "No alternatives right now"),
       card.options.map(o => el("div", { class: "opt", title: `Exchange references ${o.refs.join(", ")}` },
-        el("div", {}, el("strong", {}, o.summary), el("div", { class: "muted" }, `Arrives ${o.arrives} · ${o.connections ? `${o.connections} connection` : "Direct"}${o.needs_check ? " · quick approval" : ""}`)),
+        el("div", {}, el("strong", {}, o.summary), el("div", { class: "muted" }, `Arrives ${o.arrives} · ${o.route_text}${o.needs_check ? " · quick approval" : ""}`)),
         el("button", { class: "btn btn-primary btn-small", onclick: () => selectOption(o.option_id) }, "Select"))));
   } else if (card.type === "confirm") {
     const what = card.kind === "refund" ? "Cancel your new flight and request a full refund."

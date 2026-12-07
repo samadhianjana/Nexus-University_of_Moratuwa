@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from .. import __version__
 from ..config import PRESET_WEIGHTS, ObjectiveWeights, ProtocolConfig
 from ..db import get_db
+from ..routing import route_profile
 from ..simulation import RunOptions, Simulation
 
 app = FastAPI(title="FlightRescue Exchange", version=__version__)
@@ -305,6 +306,8 @@ def _itinerary_view(sim: Simulation, it: dict | None, size: int) -> dict | None:
         "arrival": it["arrival"],
         "arrival_time": _clock(it["arrival"]),
         "connections": len(it["flight_ids"]) - 1,
+        # direct or transit, where it stops, how long each change of plane is, and whether one is tight
+        "route": route_profile(it["flight_ids"], sim.scenario.flights, sim.coordinator.airport.mct),
         "price_per_seat": round(it.get("price", 0.0), 2),
         "total_price": round(it.get("price", 0.0) * size, 2),
     }

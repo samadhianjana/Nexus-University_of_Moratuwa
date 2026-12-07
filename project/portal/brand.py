@@ -63,16 +63,38 @@ def leg_view(leg: dict) -> dict:
     }
 
 
+def _duration(minutes: int) -> str:
+    h, m = divmod(int(minutes), 60)
+    return f"{h} h {m:02d} min" if h else f"{m} min"
+
+
+def route_text(route: dict | None, connections: int = 0) -> str:
+    """"Direct", or "1 stop in Denver · 1 h 05 min to change planes" (with a warning when the change is tight)."""
+    if not route or route.get("type") == "direct" or not route.get("via"):
+        return "Direct" if not connections else f"{connections} stop{'s' if connections > 1 else ''}"
+    stops = " and ".join(city(v) for v in route["via"])
+    text = f"{route['stops']} stop in {stops}"
+    if route.get("connection_minutes"):
+        text += f" · {_duration(min(route['connection_minutes']))} to change planes"
+    if route.get("tight_connection"):
+        text += " (tight connection)"
+    return text
+
+
 def itinerary_view(it: dict | None) -> dict | None:
     """A passenger's view of an itinerary: no prices (rebooking after a cancellation is free to them)."""
     if not it:
         return None
     legs = [leg_view(leg) for leg in it["legs"]]
+    route = it.get("route")
     return {
         "legs": legs,
         "refs": it["flight_ids"],
         "arrives": it["arrival_time"],
         "connections": it["connections"],
+        "direct": it["connections"] == 0,
+        "route_text": route_text(route, it["connections"]),
+        "tight_connection": bool(route and route.get("tight_connection")),
         "summary": " + ".join(leg["flight"] for leg in legs),
     }
 
