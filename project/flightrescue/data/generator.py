@@ -163,6 +163,26 @@ def add_hub_disruption(sc: Scenario, cancellations: int, n_passengers: int) -> S
     return sc
 
 
+DAY_MINUTES = 24 * 60
+NEXT_DAY_SUFFIX = "D2"
+
+
+def add_next_day_schedule(sc: Scenario, load: float = 0.8) -> Scenario:
+    """Open tomorrow's flights to the exchange, in place: every flight of today's schedule is copied with its
+    times shifted by one day and the id `f"{fid}D2"`. Same carrier, route and capacity; the seats already sold
+    on each copy are drawn at `load` from a separate random stream, so the base scenario stays exactly as
+    generated. Used only in weather mode (see simulation.RunOptions.weather_cancel_share)."""
+    rng = random.Random(sc.seed * 15485863 + 2)
+    for fid in sorted(sc.flights):
+        f = sc.flights[fid]
+        if f.dep >= DAY_MINUTES or fid.endswith(NEXT_DAY_SUFFIX):
+            continue  # already a next-day flight
+        copy = _flight(f"{fid}{NEXT_DAY_SUFFIX}", f.carrier, f.origin, f.dest, f.dep + DAY_MINUTES, f.arr - f.dep, f.capacity, load, rng)
+        sc.flights[copy.flight_id] = copy
+    sc.meta["next_day_schedule"] = True
+    return sc
+
+
 def generate_scenario(
     seed: int = 42,
     n_passengers: int = 90,
