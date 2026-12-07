@@ -20,6 +20,7 @@ from .models import Flight
 DIRECT = "direct"
 TRANSIT = "transit"
 TIGHT_MARGIN_MINUTES = 30  # a connection this close to the minimum connection time is "tight"
+LONG_WAIT_MINUTES = 240  # a wait at the hub longer than this is labelled "long wait"
 ROUTING_POLICIES = ("both", "direct")  # ProtocolConfig.routing
 
 
@@ -40,7 +41,7 @@ def route_profile(
     legs = [flights.get(fid) for fid in flight_ids]
     kind = DIRECT if len(flight_ids) <= 1 else TRANSIT
     if any(f is None for f in legs):
-        return {"type": kind, "stops": max(0, len(flight_ids) - 1), "via": [], "connection_minutes": [], "tight_connection": False}
+        return {"type": kind, "stops": max(0, len(flight_ids) - 1), "via": [], "connection_minutes": [], "tight_connection": False, "long_wait": False}
     gaps = [b.dep - a.arr for a, b in zip(legs, legs[1:])]
     tight = mct is not None and any(gap < mct(a.dest) + TIGHT_MARGIN_MINUTES for gap, a in zip(gaps, legs))
     return {
@@ -49,4 +50,5 @@ def route_profile(
         "via": [a.dest for a in legs[:-1]],
         "connection_minutes": gaps,
         "tight_connection": tight,
+        "long_wait": any(gap > LONG_WAIT_MINUTES for gap in gaps),
     }

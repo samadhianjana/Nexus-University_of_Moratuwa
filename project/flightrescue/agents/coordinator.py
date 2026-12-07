@@ -16,7 +16,7 @@ from ortools.sat.python import cp_model
 from ..bus import EventBus
 from ..config import ObjectiveWeights, ProtocolConfig
 from ..graph import build_flight_graph, candidate_itineraries
-from ..routing import max_legs
+from ..routing import TIGHT_MARGIN_MINUTES, max_legs
 from ..holds import HoldStore
 from ..human import ApprovalQueue
 from ..messages import MessageType
@@ -116,7 +116,7 @@ class RecoveryExchangeCoordinator(Agent):
             legs_list = [
                 legs
                 for legs in candidate_itineraries(
-                    graph, g.origin, g.dest, not_before, self.airport.connection_ok, max_legs(self.protocol.routing)
+                    graph, g.origin, g.dest, not_before, self._connection_ok, max_legs(self.protocol.routing)
                 )
                 if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             ]
@@ -153,6 +153,7 @@ class RecoveryExchangeCoordinator(Agent):
                             arrival=legs[-1].arr,
                             carriers=[f.carrier for f in legs],
                             price=sum(offers[f.flight_id].transfer_price for f in legs),
+                            tight_connections=self._tight(legs),
                         )
                     )
             # itineraries with some, but not enough, seats offered: only a split could use them
@@ -163,6 +164,7 @@ class RecoveryExchangeCoordinator(Agent):
                     arrival=legs[-1].arr,
                     carriers=[f.carrier for f in legs],
                     price=sum(offers[f.flight_id].transfer_price for f in legs),
+                    tight_connections=self._tight(legs),
                 )
                 for legs in candidates[pnr]
                 if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
@@ -199,7 +201,13 @@ class RecoveryExchangeCoordinator(Agent):
         taken = {tuple(it.flight_ids) for it in offered}
         silent = {c for c, a in self.airlines.items() if a.agent_id in self._suspected}  # not answering: no use asking
         return [
-            Itinerary(pnr=pnr, flight_ids=[f.flight_id for f in legs], arrival=legs[-1].arr, carriers=[f.carrier for f in legs])
+            Itinerary(
+                pnr=pnr,
+                flight_ids=[f.flight_id for f in legs],
+                arrival=legs[-1].arr,
+                carriers=[f.carrier for f in legs],
+                tight_connections=self._tight(legs),
+            )
             for legs in candidates
             if tuple(f.flight_id for f in legs) not in taken
             and not any(f.carrier in silent for f in legs)
@@ -333,6 +341,19 @@ class RecoveryExchangeCoordinator(Agent):
             self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
             accepted.append(o)
         return accepted
+
+    def _connection_ok(self, inbound: Flight, outbound: Flight) -> bool:
+        """The airport's rules (minimum connection time, curfews, slots) and the optional limit on the wait at the hub."""
+        if not self.airport.connection_ok(inbound, outbound):
+            return False
+        cap = self.protocol.max_layover_minutes
+        return cap is None or outbound.dep - inbound.arr <= cap
+
+    def _tight(self, legs: list[Flight]) -> int:
+        """Changes of plane within TIGHT_MARGIN_MINUTES of the hub's minimum connection time (0 without safe connections)."""
+        if not self.protocol.safe_connections:
+            return 0
+        return sum(b.dep - a.arr < self.airport.mct(a.dest) + TIGHT_MARGIN_MINUTES for a, b in zip(legs, legs[1:]))
 
     def _interline_ok(self, carrier: str, original: str | None = None) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
@@ -746,7 +767,7 @@ class RecoveryExchangeCoordinator(Agent):
         legs_list = [
             legs
             for legs in candidate_itineraries(
-                graph, group.origin, group.dest, self._not_before, self.airport.connection_ok, max_legs(self.protocol.routing)
+                graph, group.origin, group.dest, self._not_before, self._connection_ok, max_legs(self.protocol.routing)
             )
             if all(self._interline_ok(f.carrier, self._carrier_of(pnr)) for f in legs)
             and [f.flight_id for f in legs] != current_flights
@@ -772,6 +793,7 @@ class RecoveryExchangeCoordinator(Agent):
                 arrival=legs[-1].arr,
                 carriers=[f.carrier for f in legs],
                 price=round(sum(offers[f.flight_id].transfer_price for f in legs), 2),
+                tight_connections=self._tight(legs),
             )
             for legs in legs_list
             if all(f.flight_id in offers and offers[f.flight_id].seats >= group.size for f in legs)

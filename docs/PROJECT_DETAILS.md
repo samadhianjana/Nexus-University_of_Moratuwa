@@ -52,6 +52,13 @@ The alternatives the exchange suggests are **both direct flights and transit fli
 - **Ranking:** direct and transit options compete in the same ranking. Each connection costs the passenger agent
   utility (more for assisted and elite travellers), and J(R) charges a connection-risk term. So a direct flight
   wins unless a connection arrives clearly sooner or no direct seat is left.
+- **Safer connections** (`ProtocolConfig.safe_connections`, on by default): a tight change of plane counts as one
+  more connection, both in the passenger agent's ranking and in J(R). So when arrival times are close, a connection
+  with time to spare wins. On 10 seeds x 6 scenarios this roughly halved tight connections, for example from 30.5
+  to 19.6 passengers per run with three airlines hit at once, with recovery and delay unchanged.
+- **Long waits:** a wait of more than 4 hours at the hub is labelled "long wait". An optional hard limit exists
+  (`max_layover_minutes`, `--max-layover`) but is off by default. A 4-hour limit cost up to 1.5 points of
+  recovery and about 30 minutes of mean delay, because a long wait was often still the earliest way to arrive.
 - **Passenger's choice:** a passenger can ask for direct flights only, through the portal or the chatbot
   (`direct_only`). Their agent then refuses every transit option.
 - **Network policy:** `ProtocolConfig.routing` is `"both"` (the default) or `"direct"`. The same setting is

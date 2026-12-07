@@ -78,6 +78,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
                 background_sales_per_minute=args.market_sales,
                 matching=args.matching,
                 routing=args.routing,
+                safe_connections=not args.no_safe_connections,
+                max_layover_minutes=args.max_layover,
                 reserve_release=not args.no_reserve_release,
                 demand_feedback=args.demand_feedback,
                 vouchers=not args.no_vouchers,
@@ -187,6 +189,12 @@ def main() -> None:
         default="both",
         help="alternatives offered: direct and one-stop transit flights (both), or direct flights only",
     )
+    r.add_argument(
+        "--no-safe-connections",
+        action="store_true",
+        help="rank connections by number only, without preferring ones with time to spare",
+    )
+    r.add_argument("--max-layover", type=int, default=None, metavar="MIN", help="longest wait allowed at a hub (default: no limit)")
     r.add_argument("--no-reserve-release", action="store_true", help="airlines never sell reserve seats")
     r.add_argument(
         "--demand-feedback",

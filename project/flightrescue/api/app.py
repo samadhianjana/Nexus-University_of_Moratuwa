@@ -58,6 +58,8 @@ class RunRequest(BaseModel):
     background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
     matching: Literal["optimal", "greedy"] = "optimal"
     routing: Literal["both", "direct"] = "both"  # direct and one-stop alternatives, or direct flights only
+    safe_connections: bool = True  # prefer connections with time to spare over tight ones
+    max_layover_minutes: int | None = Field(None, ge=60, le=24 * 60)  # optional limit on the wait at the hub
     reserve_release: bool = True
     demand_feedback: bool = False
     vouchers: bool = True
@@ -134,6 +136,8 @@ def start_run(req: RunRequest) -> dict:
                     background_sales_per_minute=req.background_sales_per_minute,
                     matching=req.matching,
                     routing=req.routing,
+                    safe_connections=req.safe_connections,
+                    max_layover_minutes=req.max_layover_minutes,
                     reserve_release=req.reserve_release,
                     demand_feedback=req.demand_feedback,
                     vouchers=req.vouchers,

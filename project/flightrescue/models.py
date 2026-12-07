@@ -71,6 +71,7 @@ class Itinerary:
     arrival: int
     carriers: list[str] = field(default_factory=list)
     price: float = 0.0
+    tight_connections: int = 0  # changes of plane within routing.TIGHT_MARGIN_MINUTES of the hub's minimum
 
     def to_dict(self) -> dict:
         return asdict(self)

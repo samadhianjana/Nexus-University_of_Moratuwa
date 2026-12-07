@@ -79,6 +79,15 @@ class ProtocolConfig:
     # itineraries, ranked together so a direct flight wins unless a connection gets the passenger there clearly
     # sooner or no direct seat is left. "direct": direct flights only (fewer options, no missed-connection risk).
     routing: str = "both"
+    # Safer connections: a change of plane within 30 min of the hub's minimum connection time ("tight") counts as
+    # one more connection in the passenger's ranking and in J(R), so a safer one wins when arrivals are close.
+    # Measured on 10 seeds x 6 scenarios: tight connections roughly halve, recovery and delay unchanged.
+    # False: any legal connection, ranked by the number of connections only.
+    safe_connections: bool = True
+    # Optional hard limit on the wait at the hub, in minutes. None (the default): no limit; long waits are only
+    # labelled. A 240 min limit cost up to 1.5 points of recovery and ~30 min of mean delay in the same test,
+    # because a long wait was often still the earliest way to arrive.
+    max_layover_minutes: int | None = None
     # Airlines may release their private reserve seats at RESERVE_PREMIUM x base price when the exchange reports
     # that demand exceeds what was offered (from round 2). False: reserves are never released.
     reserve_release: bool = True

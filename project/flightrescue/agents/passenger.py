@@ -93,7 +93,7 @@ class PassengerCoalitionAgent(Agent):
         per_connection = ASSISTED_CONNECTION_PENALTY if g.accessibility else CONNECTION_PENALTY
         if g.priority_class == "elite":
             per_connection *= ELITE_RISK_FACTOR
-        u -= per_connection * connections
+        u -= per_connection * (connections + it.tight_connections)  # a tight change of plane counts twice
         return u
 
     WISHLIST_SIZE = 50  # most unoffered itineraries a group names as acceptable, best first

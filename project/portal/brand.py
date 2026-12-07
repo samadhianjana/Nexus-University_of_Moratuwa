@@ -78,6 +78,8 @@ def route_text(route: dict | None, connections: int = 0) -> str:
         text += f" · {_duration(min(route['connection_minutes']))} to change planes"
     if route.get("tight_connection"):
         text += " (tight connection)"
+    if route.get("long_wait"):
+        text += " (long wait)"
     return text
 
 

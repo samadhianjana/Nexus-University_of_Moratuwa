@@ -23,6 +23,7 @@ const INITIAL = {
   market_sales_pct: 0,
   matching: "optimal",
   routing: "both",
+  safe_connections: true,
   reserve_release: true,
   demand_feedback: false,
   vouchers: true,
@@ -91,6 +92,7 @@ export default function ScenarioControls({ onStart, error }) {
         background_sales_per_minute: Number(form.market_sales_pct) / 100,
         matching: form.matching,
         routing: form.routing,
+        safe_connections: form.safe_connections,
         reserve_release: form.reserve_release,
         demand_feedback: form.demand_feedback,
         vouchers: form.vouchers,
@@ -229,6 +231,10 @@ export default function ScenarioControls({ onStart, error }) {
               <option value="direct">Direct flights only</option>
             </select>
           </Field>
+          <label className="check">
+            <input type="checkbox" checked={form.safe_connections} onChange={set("safe_connections")} disabled={form.routing === "direct"} />
+            Prefer connections with time to spare over tight ones
+          </label>
           <Field label="Who picks seats first">
             <select value={form.priority} onChange={set("priority")}>
               <option value="default">Accessibility, deadline, size</option>

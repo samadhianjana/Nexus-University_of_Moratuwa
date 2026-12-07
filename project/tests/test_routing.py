@@ -13,7 +13,7 @@ FLIGHTS = {
 
 def test_direct_flight():
     r = route_profile(["AA200"], FLIGHTS, lambda a: 60)
-    assert r == {"type": DIRECT, "stops": 0, "via": [], "connection_minutes": [], "tight_connection": False}
+    assert r == {"type": DIRECT, "stops": 0, "via": [], "connection_minutes": [], "tight_connection": False, "long_wait": False}
     assert route_text(r) == "Direct"
 
 
@@ -124,3 +124,29 @@ BOOKING = {
     "preferences": {"deadline_time": None, "accessibility": False, "keep_together": True, "overnight_ok": True, "direct_only": True},
     "assignment": None,
 }
+
+
+def test_safe_connections_book_fewer_tight_connections():
+    from flightrescue.config import ProtocolConfig
+    from flightrescue.simulation import RunOptions, Simulation
+
+    def run(**protocol):
+        sim = Simulation(RunOptions(seed=0, passengers=90, high_load=True, write_trace=False, protocol=ProtocolConfig(**protocol)))
+        sim.run()
+        return sim
+
+    off, on = run(safe_connections=False), run()
+    assert on.metrics["passengers_tight_connection"] < off.metrics["passengers_tight_connection"]
+    assert on.metrics["recovered_pct"] >= off.metrics["recovered_pct"]
+    assert on.metrics["hard_constraint_violations"] == 0
+    capped = run(max_layover_minutes=90)
+    for a in capped.coordinator.assignments.values():
+        if a.itinerary:
+            assert all(w <= 90 for w in route_profile(a.itinerary.flight_ids, capped.scenario.flights)["connection_minutes"])
+
+
+def test_long_wait_is_labelled():
+    flights = {**FLIGHTS, "AA303": Flight("AA303", "AA", "DEN", "SFO", 960, 1110, 160, 100)}  # 270 min after AA301
+    r = route_profile(["AA301", "AA303"], flights, lambda a: 45)
+    assert r["long_wait"] and not r["tight_connection"]
+    assert route_text(r, 1) == "1 stop in Denver · 4 h 30 min to change planes (long wait)"
