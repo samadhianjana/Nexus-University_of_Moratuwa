@@ -25,6 +25,18 @@ and still wanted by unserved groups). The airline then negotiates flight by flig
 * "cold": nobody took last round's offer and nobody is waiting. It reveals no more than last time, at its lowest
   price.
 Every offer passes a guard before it leaves: never more seats than are free, never a price outside the band.
+
+Partner policy (private, `partner_policy` in the airline's costs): whether the airline lets other carriers'
+passengers use the seats it offers.
+* "accept" (default): every offered seat may go to any group (`Offer.partner_seats` is None).
+* "own_first": seats wanted by its own passengers come first and a share of its free seats is protected for them;
+  partners get what is left, and only when the flight is quoted at `partner_min_price_level` x base or more. When
+  demand is unmet (a "hot" flight) the airline quotes at least that level, so the premium unlocks partner seats.
+* "refuse": no seats for other carriers' passengers.
+Reciprocity overrides the policy: an airline whose passengers took seats on a partner (the exchange's interline
+ledger, `ledger`: partner -> seats owed) opens at least that many seats to partners, at its normal prices.
+When it keeps requested seats from partners it tells the exchange with PARTNER_REFUSAL (flight, seats withheld,
+reason), never its free-seat count.
 """
 
 from __future__ import annotations
@@ -61,7 +73,11 @@ DEFAULT_COMMERCIAL = {
     "displacement_factor": 0.6,  # displacement cost per seat = base * factor * load_factor^2
     "max_reveal_share": 0.9,  # most of a flight's free seats revealed in one offer
     "call_budget_share": 0.85,  # most of the requested flights' free seats revealed in one call
+    "partner_policy": "accept",  # "accept" | "own_first" | "refuse": seats for other carriers' passengers
+    "own_first_protect_share": 0.3,  # own_first: share of free seats kept for the airline's own passengers
+    "partner_min_price_level": 1.2,  # own_first: partners get seats only at this multiple of base or more
 }
+PARTNER_POLICIES = ("accept", "own_first", "refuse")
 
 
 class AirlineInventoryAgent(Agent):
@@ -87,6 +103,7 @@ class AirlineInventoryAgent(Agent):
         self.last_solver_status: str | None = None
         self.reserve_seats_released = 0  # reserve seats offered at the premium under scarcity
         self.offers_guarded = 0  # offers the outgoing guard corrected or withheld
+        self.partner_seats_withheld = 0  # requested seats kept from other carriers' passengers (partner policy)
         self.last_feedback: dict[str, dict] | None = None  # the last demand report received (private)
 
     def owns(self, flight_id: str) -> bool:
@@ -108,6 +125,8 @@ class AirlineInventoryAgent(Agent):
         scarce: bool = False,
         feedback: dict[str, dict] | None = None,
         allow_reserve: bool = True,
+        own_demand: dict[str, int] | None = None,
+        ledger: dict[str, int] | None = None,
     ) -> list[Offer]:
         """Answer a CALL_FOR_CAPACITY with partial offers for this carrier's flights.
 
@@ -116,7 +135,10 @@ class AirlineInventoryAgent(Agent):
         free seats at higher price levels, on every flight. `feedback`: the exchange's demand report on this
         airline's own flights (flight_id -> offered, taken, unmet); the airline then does this only on the
         flights where demand was unmet, and holds back on flights nobody took (see the module docstring).
-        `allow_reserve`: whether reserve seats may be sold at all. Returns the offers it published.
+        `allow_reserve`: whether reserve seats may be sold at all. `own_demand`: how many of the requested seats are
+        for this airline's own passengers (flight_id -> seats); the rest are for partners. `ledger`: seats this
+        airline's passengers took on each partner and not yet repaid (partner -> seats). Both are only used by the
+        partner policy. Returns the offers it published.
         """
         if self.failed:
             return []
@@ -144,6 +166,14 @@ class AirlineInventoryAgent(Agent):
                 s["cold_cap"] = cold[fid]
             if fid in covered:
                 s["keep_cap"] = covered[fid]
+        policy = self.partner_policy
+        own = own_demand or {}
+        owed = max((n for n in (ledger or {}).values() if n > 0), default=0)
+        if policy == "own_first" and self.negotiate and not owed:
+            floor = self._param("partner_min_price_level")
+            for fid, s in state.items():  # partners are waiting on a hot flight: quote the partner premium
+                if s["hot"] and demand.get(fid, 0) > own.get(fid, 0):
+                    s["min_level"] = floor
         if self.negotiate:
             plan = self._optimise(state)
         else:
@@ -156,6 +186,21 @@ class AirlineInventoryAgent(Agent):
             seats, price = plan[flight_id]
             if seats <= 0:
                 continue
+            partner, reason = self._partner_cap(flight_id, seats, price, policy, own.get(flight_id, 0), owed)
+            if partner is not None:
+                wanted_by_partners = max(0, demand.get(flight_id, 0) - own.get(flight_id, 0))
+                withheld = min(seats, wanted_by_partners) - partner
+                if own_demand is not None:  # no need to reveal seats nobody may use
+                    seats = min(seats, own.get(flight_id, 0) + partner)
+                if withheld > 0:
+                    self.partner_seats_withheld += withheld
+                    self.send(
+                        MessageType.PARTNER_REFUSAL,
+                        {"carrier": self.carrier, "flight_id": flight_id, "withheld": withheld, "reason": reason},
+                        recipient="coordinator",
+                    )
+                if seats <= 0:
+                    continue
             offer = Offer(
                 offer_id=f"OF{next(_offer_ids):06d}",
                 carrier=self.carrier,
@@ -164,10 +209,31 @@ class AirlineInventoryAgent(Agent):
                 transfer_price=round(price, 2),
                 hold_seconds=self._hold_ttl,
                 version=self._version,
+                partner_seats=partner,
             )
             offers.append(offer)
             self.send(MessageType.AIRLINE_OFFER, offer.to_dict(), recipient="coordinator")
         return offers
+
+    @property
+    def partner_policy(self) -> str:
+        policy = str(self._costs.get("partner_policy", DEFAULT_COMMERCIAL["partner_policy"]))
+        return policy if policy in PARTNER_POLICIES else "accept"
+
+    def _partner_cap(self, flight_id: str, seats: int, price: float, policy: str, own: int, owed: int) -> tuple[int | None, str]:
+        """Seats of an offer that other carriers' passengers may use (None: all of them), and why fewer."""
+        if policy == "accept":
+            return None, ""
+        if policy == "refuse":
+            cap, reason = 0, "policy"
+        else:  # own_first
+            protect = math.ceil(self._param("own_first_protect_share") * self._holds.free_seats(flight_id))
+            cap, reason = max(0, seats - own - protect), "own_first"
+            if price < self._param("partner_min_price_level") * self._param("base_transfer_price") - 0.01:
+                cap, reason = 0, "below_premium"
+        if owed > 0:  # reciprocity: never refuse a partner this airline owes seats to
+            cap = max(cap, min(seats, owed))
+        return min(cap, seats), reason
 
     def _open_requests(self, demand: dict[str, int], scarce: bool = False, hot: set[str] = frozenset()) -> dict[str, dict]:
         """Private view of each requested flight that still has seats to give. Under scarcity (all flights, or
@@ -219,6 +285,8 @@ class AirlineInventoryAgent(Agent):
                 cap = min(cap, s["cold_cap"])
             for i, level in enumerate(PRICE_LEVELS):
                 y = m.NewBoolVar(f"y_{fid}_{i}")
+                if level < s.get("min_level", 0) - 1e-9:
+                    m.Add(y == 0)  # own_first: partners are waiting, quote at least the partner premium
                 if "cold_cap" in s and i > 0:
                     m.Add(y == 0)  # nobody took it at the last price: concede to the lowest level
                 level_cap = cap
