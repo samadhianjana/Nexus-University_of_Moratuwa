@@ -203,3 +203,39 @@ def test_exchange_refuses_offers_that_break_reciprocity():
 def test_bad_ledger_entry_is_rejected():
     with pytest.raises(ValueError):
         Simulation(RunOptions(write_trace=False, interline_ledger={"UA": 5}))
+
+
+# ---------------------------------------------------------------- options, metrics, CLI, study
+
+
+def test_refusal_metrics_are_reported():
+    keys = {"partner_seats_withheld", "passengers_blocked_by_refusal", "passengers_stranded_by_refusal", "offers_breaking_reciprocity"}
+    accept = _sim(seed=42, high_load=True, cancellations=2)
+    assert keys <= set(accept.metrics) and all(accept.metrics[k] == 0 for k in keys)
+    refuse = _sim(seed=42, high_load=True, cancellations=2, airline_policies={"UA": "refuse"})
+    assert refuse.metrics["partner_seats_withheld"] > 0
+    assert refuse.metrics["passengers_stranded_by_refusal"] > 0
+    assert refuse.metrics["passengers_blocked_by_refusal"] >= refuse.metrics["passengers_stranded_by_refusal"]
+    finished = [m for m in refuse.bus.events_since(0) if m.type == MessageType.RUN_FINISHED][-1]
+    assert finished.payload["interline_ledger"] == refuse.coordinator.ledger()
+
+
+def test_cli_parses_policies_and_ledger():
+    from main import parse_pairs
+
+    assert parse_pairs("UA=refuse, WN=own_first") == {"UA": "refuse", "WN": "own_first"}
+    assert parse_pairs("UA->AA=40,WN->UA=3", number=True) == {"UA->AA": 40, "WN->UA": 3}
+    assert parse_pairs(None) == {}
+    with pytest.raises(SystemExit):
+        parse_pairs("UA")
+
+
+def test_refusal_study_summarises_each_variant(tmp_path):
+    from flightrescue.evaluation.refusal import VARIANTS, refusal_study, save_refusal, summarise_refusal, table
+
+    rows = refusal_study([0], cases=[("small", 30, True, {})], variants=VARIANTS[:3:2])
+    summary = summarise_refusal(rows)
+    assert [s["variant"] for s in summary] == ["all_accept", "UA_refuses"]
+    assert all(s["hard_constraint_violations"] == 0 for s in summary)
+    assert save_refusal(rows, tmp_path / "r.json").exists()
+    assert "UA_refuses" in table(summary)

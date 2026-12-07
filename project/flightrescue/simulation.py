@@ -381,7 +381,22 @@ class Simulation:
         ) | {"passengers_misconnected": self.passengers_misconnected}
         metrics["weather_flights_cancelled"] = len(disrupted_flights(sc)) if self.weather else 0
         metrics.setdefault("voucher_passengers", self.coordinator.vouchers_paid()[0])
+        metrics.update(self._refusal_metrics())
         return metrics
+
+    def _refusal_metrics(self) -> dict:
+        """Gap 3: what airlines' partner refusals cost, and how reciprocity was enforced."""
+        c, groups = self.coordinator, self.scenario.groups
+        return {
+            "partner_seats_withheld": sum(a.partner_seats_withheld for a in self.airlines.values()),
+            "passengers_blocked_by_refusal": sum(groups[p].size for p, kept in c.partner_blocked.items() if kept),
+            "passengers_stranded_by_refusal": sum(
+                groups[p].size
+                for p, a in c.assignments.items()
+                if a.status == "stranded" and a.note.startswith("partner refused")
+            ),
+            "offers_breaking_reciprocity": c.offers_breaking_reciprocity,
+        }
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
         """Decide every pending approval request, as a controller would, then recompute the metrics.
@@ -441,7 +456,13 @@ class Simulation:
             self._weather_clears()
 
         self.metrics = self._compute_metrics()
-        self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))
+        self.bus.publish(
+            Message(
+                type=MessageType.RUN_FINISHED,
+                sender="simulator",
+                payload={**self.metrics, "interline_ledger": self.coordinator.ledger()},
+            )
+        )
         self.bus.close()
         if self.db is not None:
             self.persist()

@@ -74,6 +74,9 @@ class RunRequest(BaseModel):
     weather_passengers_per_flight: int = Field(40, ge=1, le=200)
     weather_clears_at: int = Field(22 * 60, ge=0, le=48 * 60)
     recovery_flights_per_carrier: int = Field(1, ge=0, le=5)
+    # Gap 3: each airline's private partner policy, and seats owed from earlier disruptions ("UA->AA": 40)
+    airline_policies: dict[str, Literal["accept", "own_first", "refuse"]] = {}
+    interline_ledger: dict[str, int] = {}
 
 
 class Decision(BaseModel):
@@ -141,6 +144,8 @@ def start_run(req: RunRequest) -> dict:
                 weather_passengers_per_flight=req.weather_passengers_per_flight,
                 weather_clears_at=req.weather_clears_at,
                 recovery_flights_per_carrier=req.recovery_flights_per_carrier,
+                airline_policies=dict(req.airline_policies),
+                interline_ledger=dict(req.interline_ledger),
                 weights=weights,
                 protocol=ProtocolConfig(
                     priority=req.priority,

@@ -209,6 +209,7 @@ def run_flightrescue(
         "demand_reports": sim.coordinator.demand_reports,
         "offers_rejected": sim.coordinator.offers_rejected,
         "offers_guarded": sum(a.offers_guarded for a in sim.airlines.values()),
+        "interline_ledger": sim.coordinator.ledger(),
     }
 
 

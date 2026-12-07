@@ -59,6 +59,18 @@ def clock_minutes(text: str) -> int:
     return h * 60 + m
 
 
+def parse_pairs(text: str | None, number: bool = False) -> dict:
+    """"UA=refuse,WN=own_first" -> {"UA": "refuse", "WN": "own_first"}; with number=True the values are ints
+    ("UA->AA=40" -> {"UA->AA": 40})."""
+    out: dict = {}
+    for part in filter(None, (p.strip() for p in (text or "").split(","))):
+        key, sep, value = part.rpartition("=")
+        if not sep or not key.strip() or not value.strip():
+            raise SystemExit(f"bad value {part!r}: use KEY=VALUE, comma separated")
+        out[key.strip()] = int(value) if number else value.strip()
+    return out
+
+
 def cmd_simulate(args: argparse.Namespace) -> None:
     from flightrescue.config import ProtocolConfig
     from flightrescue.db import get_db
@@ -86,6 +98,8 @@ def cmd_simulate(args: argparse.Namespace) -> None:
             weather_passengers_per_flight=args.weather_pax,
             weather_clears_at=args.weather_clears,
             recovery_flights_per_carrier=args.recovery_flights,
+            airline_policies=parse_pairs(args.airline_policy),
+            interline_ledger=parse_pairs(args.ledger, number=True),
             protocol=ProtocolConfig(
                 message_loss_probability=args.message_loss,
                 message_delay_seconds=args.message_delay,
@@ -127,6 +141,16 @@ def cmd_benchmark(args: argparse.Namespace) -> None:
         rows = run_benchmark(seeds, args.passengers, db=get_db(), auto_approve=not args.no_auto_approve)
         print(json.dumps(summarise(rows), indent=2))
     print(f"full results: runs/benchmark.json and {settings.db_path}")
+
+
+def cmd_refusal(args: argparse.Namespace) -> None:
+    """Gap 3: the same seeds under each partner policy, with and without the reciprocity ledger."""
+    from flightrescue.evaluation.refusal import refusal_study, save_refusal, summarise_refusal, table
+
+    rows = refusal_study(list(range(args.seeds)), progress=lambda m: print(m, flush=True))
+    path = save_refusal(rows)
+    print(table(summarise_refusal(rows)))
+    print(f"full results: {path}")
 
 
 def cmd_report(args: argparse.Namespace) -> None:
@@ -229,7 +253,13 @@ def main() -> None:
     r.add_argument("--weather-clears", type=clock_minutes, default="22:00", help="when the weather clears, HH:MM")
     r.add_argument("--weather-pax", type=int, default=40, help="passengers on each extra flight cancelled by weather")
     r.add_argument("--recovery-flights", type=int, default=1, help="recovery flights each carrier adds when the weather clears")
+    r.add_argument("--airline-policy", default=None, help="partner policies, e.g. UA=refuse,WN=own_first (default accept)")
+    r.add_argument("--ledger", default=None, help="seats owed from earlier disruptions, e.g. 'UA->AA=40' (UA owes AA)")
     r.set_defaults(func=cmd_simulate)
+
+    rf = sub.add_parser("refusal", help="Gap 3 study: partner refusals with and without the reciprocity ledger")
+    rf.add_argument("--seeds", type=int, default=5)
+    rf.set_defaults(func=cmd_refusal)
 
     b = sub.add_parser("benchmark", help="run the benchmark harness")
     b.add_argument("--seeds", type=int, default=30)

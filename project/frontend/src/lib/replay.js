@@ -40,6 +40,7 @@ const KIND_OF_TYPE = {
   PASSENGER_REQUEST: "bid",
   WAITLISTED: "reject",
   CAPACITY_ADDED: "offer",
+  PARTNER_REFUSAL: "reject",
 };
 
 export const kindOf = (e) => KIND_OF_TYPE[e.type] || "call";
@@ -122,6 +123,7 @@ export function stepOf(e) {
     case "DEMAND_REPORT":
       return 2;
     case "OFFER_REJECTED":
+    case "PARTNER_REFUSAL":
     case "AIRLINE_OFFER":
     case "TIMEOUT":
     case "RETRY":
@@ -211,6 +213,7 @@ export function legsOf(e) {
     case "AGENT_RECOVERED":
       return [leg(p.agent, "hub")];
     case "AIRLINE_OFFER":
+    case "PARTNER_REFUSAL":
       return [leg(e.sender, "hub")];
     case "PASSENGER_BID":
       return [leg("pax", "hub")];
@@ -503,6 +506,10 @@ export function narrate(e) {
     }
     case "OFFER_REJECTED":
       return `The exchange refuses Airline ${p.carrier}'s offer on ${p.flight_id}: ${p.reason}.`;
+    case "PARTNER_REFUSAL":
+      return `Airline ${p.carrier} keeps ${p.withheld} seat${p.withheld === 1 ? "" : "s"} on ${p.flight_id} for its own passengers (${
+        { policy: "it does not take other airlines' passengers", own_first: "own passengers first", below_premium: "partners only at a premium price" }[p.reason] ?? p.reason
+      }).`;
     case "REJECT":
       if (p.reason === "passenger chose refund") return `${p.pnr} is refunded; any seats they had go back to the airlines.`;
       return e.sender.startsWith("passenger")
