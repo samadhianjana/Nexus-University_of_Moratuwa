@@ -86,3 +86,84 @@ def test_reciprocity_skips_the_premium():
     ua, _, _ = _ua("own_first")
     (o,) = ua.respond_to_call({"UA1": 10}, scarce=True, own_demand={"UA1": 0}, ledger={"AA": 5})
     assert o.partner_seats >= min(o.seats, 5)
+
+
+# ---------------------------------------------------------------- the exchange respects partner seats
+
+from collections import Counter  # noqa: E402
+
+import pytest  # noqa: E402
+
+from flightrescue.simulation import RunOptions, Simulation  # noqa: E402
+
+
+def _sim(**kw):
+    sim = Simulation(RunOptions(write_trace=False, **kw))
+    sim.run()
+    return sim
+
+
+def _partner_pax(sim, carrier):
+    """Passengers of other carriers planned (booked or waiting for approval) on `carrier`'s flights."""
+    c = sim.coordinator
+    return sum(
+        sim.scenario.groups[p].size
+        for p, a in c.assignments.items()
+        if a.itinerary and carrier in a.itinerary.carriers and c._carrier_of(p) != carrier
+    )
+
+
+def test_refusing_airline_carries_no_partner_passengers():
+    assert _partner_pax(_sim(seed=3), "UA") > 0  # accepting, United takes American's passengers
+    sim = _sim(seed=3, airline_policies={"UA": "refuse"})
+    assert _partner_pax(sim, "UA") == 0
+    assert sim.metrics["hard_constraint_violations"] == 0
+    assert any(m.type == MessageType.PARTNER_REFUSAL for m in sim.bus.events_since(0))
+
+
+def test_refusal_in_a_hub_disruption_still_lets_the_refuser_use_partners():
+    sim = _sim(seed=3, hub_cancellations=3, airline_policies={"UA": "refuse"})
+    assert _partner_pax(sim, "UA") == 0
+    c = sim.coordinator
+    ua_on_partners = sum(
+        sim.scenario.groups[p].size
+        for p, a in c.assignments.items()
+        if a.itinerary and c._carrier_of(p) == "UA" and set(a.itinerary.carriers) - {"UA"}
+    )
+    assert ua_on_partners > 0  # without reciprocity, refusing costs United nothing: the free-rider problem
+
+
+def test_assignment_model_respects_partner_seats():
+    sim = Simulation(RunOptions(seed=3, write_trace=False, airline_policies={"UA": "own_first"}))
+    c = sim.coordinator
+    original = c._optimal_choices
+    checked = []
+
+    def wrapped(pnrs, bids):
+        left = dict(c._partner_left)
+        out = original(pnrs, bids)
+        used = Counter()
+        for pnr, it in out.items():
+            for f in it.flight_ids:
+                if f in left and c.flights[f].carrier != c._carrier_of(pnr):
+                    used[f] += c.passengers[pnr].group.size
+        assert all(used[f] <= left[f] for f in used)
+        checked.append(sum(used.values()))
+        return out
+
+    c._optimal_choices = wrapped
+    sim.run()
+    assert checked and sum(checked) > 0  # partner seats were really in play
+    for p, a in c.assignments.items():
+        assert a.status != "stranded" or not a.note.startswith("partner refused") or c.partner_blocked[p]
+
+
+def test_unknown_policy_is_rejected():
+    with pytest.raises(ValueError):
+        Simulation(RunOptions(write_trace=False, airline_policies={"UA": "sometimes"}))
+
+
+def test_groups_stranded_by_a_refusal_are_labelled():
+    sim = _sim(seed=42, high_load=True, cancellations=2, airline_policies={"UA": "refuse"})
+    stranded = [a for a in sim.coordinator.assignments.values() if a.status == "stranded"]
+    assert stranded and all(a.note == "partner refused: UA" for a in stranded)

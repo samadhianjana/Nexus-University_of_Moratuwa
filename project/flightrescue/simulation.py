@@ -14,6 +14,7 @@ from .agents import (
     PassengerCoalitionAgent,
     RecoveryExchangeCoordinator,
 )
+from .agents.airline import PARTNER_POLICIES
 from .bus import EventBus, NetworkModel
 from .config import MARKET_SALES_PER_MINUTE, RUNS_DIR, ObjectiveWeights, ProtocolConfig
 from .data.generator import (
@@ -66,6 +67,8 @@ class RunOptions:
     weather_passengers_per_flight: int = 40  # passengers on each additional cancelled nonstop
     weather_clears_at: int = 22 * 60  # when airlines can add recovery flights
     recovery_flights_per_carrier: int = 1  # recovery flights each carrier adds when the weather clears
+    # Gap 3: each airline's private partner policy, e.g. {"UA": "refuse", "WN": "own_first"} (default "accept").
+    airline_policies: dict[str, str] = field(default_factory=dict)
 
 
 class Simulation:
@@ -102,6 +105,11 @@ class Simulation:
         sc = self.scenario
         for f in sc.flights.values():
             self.holds.register_flight(f.flight_id, f.seats_free)
+        for carrier, policy in opts.airline_policies.items():  # written into the airline's own private costs
+            if policy not in PARTNER_POLICIES:
+                raise ValueError(f"unknown partner policy {policy!r} for {carrier}; use one of {PARTNER_POLICIES}")
+            if carrier in sc.airline_costs:
+                sc.airline_costs[carrier]["partner_policy"] = policy
 
         self.airport = AirportConnectionAgent(self.bus, sc.min_connection)
         self.airlines = {
