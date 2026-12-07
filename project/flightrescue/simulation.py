@@ -283,13 +283,17 @@ class Simulation:
 
     def _compute_metrics(self) -> dict:
         sc = self.scenario
-        return compute_metrics(
+        metrics = compute_metrics(
             sc.groups,
             self.coordinator.assignments,
             self.verifier.audit(self.coordinator.assignments, sc.groups),
             len(self.bus),
             flights=sc.flights,
+            recovery_flights=set(self.recovery_flights),
         )
+        metrics["weather_flights_cancelled"] = len(disrupted_flights(sc)) if self.weather else 0
+        metrics.setdefault("voucher_passengers", self.coordinator.vouchers_paid()[0])
+        return metrics
 
     def resolve_approvals(self, approve: bool = True, controller: str = "simulated-controller") -> int:
         """Decide every pending approval request, as a controller would, then recompute the metrics.

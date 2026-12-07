@@ -64,6 +64,7 @@ def test_weather_cancels_most_hub_departures_and_every_passenger_has_an_outcome(
     sim = weather_run
     meta = sim.scenario.meta["weather"]
     assert meta["flights_cancelled"] == round(0.9 * meta["departures_in_window"])
+    assert sim.metrics["weather_flights_cancelled"] == meta["flights_cancelled"] > 0
     notices = [e for e in sim.bus.events_since(0) if e.type == MessageType.DISRUPTION_NOTICE]
     assert len(notices) == meta["flights_cancelled"]
     assert all(e.payload.get("cause") == "weather" for e in notices)
@@ -82,6 +83,15 @@ def test_default_run_has_no_weather():
     sim = Simulation(RunOptions(seed=3, write_trace=False))
     assert not sim.weather and "weather" not in sim.scenario.meta
     assert not any(fid.endswith("D2") for fid in sim.scenario.flights)
+
+
+MAIN_SEED_42_RECOVERED_PCT = 67.78  # `python main.py simulate --seed 42` on main before weather mode was added
+
+
+def test_default_run_is_unchanged_by_weather_mode():
+    m = Simulation(RunOptions(seed=42, write_trace=False)).run()
+    assert m["recovered_pct"] == MAIN_SEED_42_RECOVERED_PCT
+    assert (m["weather_flights_cancelled"], m["passengers_waitlisted"], m["passengers_recovery_flight"]) == (0, 0, 0)
 
 
 def _scarce_exchange(matching, waitlist=False, unreachable=()):
@@ -179,6 +189,12 @@ def test_recovery_flights_replan_only_the_waitlist(cleared_run):
     assert {e.payload["pnr"] for e in later if "pnr" in e.payload} <= waiting  # nobody else was replanned
     assert all(sim.scenario.flights[f].dep >= sim.opts.weather_clears_at for p in on_recovery for f in sim.coordinator.assignments[p].itinerary.flight_ids)
     assert sim.metrics["hard_constraint_violations"] == 0
+    m = sim.metrics
+    assert m["passengers_recovery_flight"] == sum(sim.scenario.groups[p].size for p in on_recovery)
+    assert m["passengers_next_day"] > 0 and m["voucher_passengers"] > 0  # tomorrow's flights, with care vouchers
+    assert m["passengers_waitlisted"] == sum(
+        sim.scenario.groups[p].size for p, a in sim.coordinator.assignments.items() if a.status == "waitlisted"
+    )
 
 
 def test_portal_explains_the_waitlist():

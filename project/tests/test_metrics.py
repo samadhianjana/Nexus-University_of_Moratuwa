@@ -62,6 +62,19 @@ def test_waitlisted_passengers_are_counted_but_not_recovered():
     assert compute_metrics(two, {**a, "E": rebooked("E", 30)}, [], 0)["class_stranded_gap"] == round(4 / 6, 4)
 
 
+def test_next_day_and_recovery_flight_passengers_are_counted():
+    flights = {
+        "T": flight("T", 1260, 1530),  # departs 21:00 today, lands after midnight: still today's trip
+        "D": flight("D", 1440 + 540, 1440 + 810),  # tomorrow's flight
+        "R": flight("R", 1320, 1590),  # recovery flight after the weather cleared
+    }
+    groups = {"A": group("A", 2), "B": group("B", 3), "C": group("C", 1)}
+    a = {"A": rebooked_on("A", ["T"]), "B": rebooked_on("B", ["D"]), "C": rebooked_on("C", ["R"])}
+    m = compute_metrics(groups, a, [], 0, flights=flights, recovery_flights={"R"})
+    assert (m["passengers_next_day"], m["passengers_recovery_flight"]) == (3, 1)
+    assert compute_metrics(groups, a, [], 0)["passengers_next_day"] == 0  # needs the timetable
+
+
 def test_violations_are_counted_and_an_empty_run_does_not_divide_by_zero():
     m = compute_metrics({"A": group("A", 1)}, {"A": rebooked("A", 0)}, violations=["x", "y"], messages=0)
     assert m["hard_constraint_violations"] == 2 and m["recovered_pct"] == 100.0
@@ -124,7 +137,8 @@ def test_the_metric_keys_are_stable():
         "passengers_pending_approval", "passengers_stranded", "passengers_delayed_3h_plus", "mean_delay_minutes",
         "median_delay_minutes", "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections", "delay_gini",
         "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
-        "hard_constraint_violations", "messages_exchanged", "passengers_waitlisted",
+        "hard_constraint_violations", "messages_exchanged", "passengers_waitlisted", "passengers_next_day",
+        "passengers_recovery_flight",
     }  # fmt: skip
 
 
