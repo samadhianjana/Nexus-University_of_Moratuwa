@@ -31,7 +31,14 @@
 - Configurable seat-priority order and optional volume and price caps for "economy" interline partners.
 - Direct and transit alternatives (see "Direct and transit alternatives" below): the exchange offers both, at most
   one stop, and every itinerary is labelled direct or transit with its stop and connection time.
-- Dashboard: live event stream, objective weight presets, human approval queue, benchmark page.
+- Unexpected weather (see "Unexpected weather" below): most of a hub's departures can be cancelled at once.
+  Tomorrow's flights open, seats go in triage order, groups with no seat yet are waitlisted instead of stranded, and
+  recovery flights are added when the weather clears.
+- Airline partner refusal (see "Airline partner refusal" below): each airline has a private policy towards other
+  carriers' passengers. The exchange routes around refusals, enforces a reciprocity ledger, and gives refused groups
+  a second chance when the refusing airline becomes more open.
+- Dashboard: live event stream, step-by-step replay, objective weight presets, human approval queue, run history,
+  benchmark page.
 - Passenger portal (`project/portal`): a fictional airline website, Nexus Air, run as a separate service. Passengers
   retrieve their booking, see verified alternatives, switch flights or request a refund, by buttons or through a
   chatbot with optional voice. It calls only the exchange's passenger API (below); changes go through fresh
@@ -113,11 +120,135 @@ Direct flights alone run out quickly: recovery falls by up to 45 percentage poin
 add about two hours of delay, because a one-stop itinerary often arrives sooner than the next free direct flight.
 About one transit passenger in five had a tight connection. Rule violations were 0 under both policies.
 
+## Unexpected weather
+
+*Finale gap 2: unexpected weather cancels almost all flights.*
+
+Weather mode is off by default (`RunOptions.weather_cancel_share = 0`). With a share above 0:
+
+- **Cancellations** (`data/generator.py: add_weather_cancellations`). That share of today's departures from the
+  disrupted hub inside `weather_window` (08:00 to 20:00) is cancelled, the disrupted flight among them. Each
+  cancelled nonstop to the destination is full and brings its own passengers (`weather_passengers_per_flight`,
+  default 40); cancelled one-stop legs only remove capacity. The choice uses its own random stream, so the base
+  scenario stays exactly as generated.
+- **Tomorrow's schedule** (`add_next_day_schedule`). Every flight of today is copied one day later (id suffix
+  `D2`), with 80% of its seats already sold. A passenger may be rebooked tomorrow; `passengers_next_day` counts them.
+- **Triage.** When capacity collapses, seats go strictly in the coordinator's priority order: assisted travellers,
+  then groups with hard deadlines, then larger groups. Weather mode therefore switches matching to `greedy`, and
+  says so in `RUN_STARTED`.
+- **Waitlist, not stranding** (`coordinator.recover(..., waitlist=True)`). A group with no seat at the end of the
+  rounds is `waitlisted` (`WAITLISTED` message): it keeps its place, is told why, and is still offered a refund.
+  A passenger agent that never answered is still stranded, because nobody can be told.
+- **The weather clears** (`simulation._weather_clears`, at `weather_clears_at`, default 22:00). Each carrier adds
+  `recovery_flights_per_carrier` recovery flights (default 1, 180 seats) on the disrupted route (`CAPACITY_ADDED`).
+  Only the waitlisted groups are replanned; everyone else keeps their plan. `passengers_recovery_flight` counts
+  those who fly on one.
+- **Metrics:** `weather_flights_cancelled`, `passengers_waitlisted`, `passengers_next_day`,
+  `passengers_recovery_flight`. Waitlisted passengers do not count as recovered.
+- **Interfaces:** `--weather 0.9`, `--weather-clears 22:00`, `--weather-pax 40`, `--recovery-flights 1` on the CLI;
+  the same fields in `POST /api/runs`; "Weather cancels" on the dashboard. The benchmark scenario `weather_90` runs
+  every method on the same weather. Central methods plan once, so they get tomorrow's flights but not the recovery
+  flights added when the weather clears.
+
+The oracle minimises J(R), where a stranded passenger costs 1000 and a minute of delay 1, so it prefers stranding to
+a next-day trip of about 1500 minutes. In `weather_90` it is therefore not an upper bound on recovered passengers.
+
+**Result** (seed 42, `--weather 0.9`): 28 flights cancelled, 490 passengers affected. 90.0% recovered before the
+controller's approvals, 262 passengers rebooked on tomorrow's flights, 6 waitlisted, 0 stranded, 0 rule violations.
+The groups left waitlisted rejected every offer, recovery flights included, on their own limits. Run-by-run figures
+are in [REPORT.md](REPORT.md#5-gap-2-weather).
+
+## Airline partner refusal
+
+*Finale gap 3: an airline may refuse to accept another airline's passengers. The system must mitigate the
+refusal and show why airlines should give those passengers priority.*
+
+**Refusal is a private choice.** Each airline agent has a `partner_policy` in its private commercial rules
+(`agents/airline.py`):
+
+| Policy | What the airline does |
+|---|---|
+| `accept` (default) | Every offered seat may go to any passenger. Nothing changes from before this work |
+| `own_first` | Own passengers first: 30% of free seats are protected (`own_first_protect_share`), and partners get seats only at 1.2× base price or more (`partner_min_price_level`). On scarce flights it quotes that premium, so the premium unlocks partner seats |
+| `refuse` | No seats for other airlines' passengers |
+
+Offers carry `partner_seats`: the most of the offered seats that other carriers' passengers may use (`None` means
+anyone). Seats kept back are reported in a `PARTNER_REFUSAL` message (flight, seats withheld, reason), never the
+free-seat count. The exchange never learns the policy itself.
+
+**1. The exchange works around refusals** (`agents/coordinator.py`). In each call for capacity an airline is told
+only how many of the requested seats are for its own passengers. Seats it keeps for them never go to another
+carrier's passengers: not in bids, not in the CP-SAT assignment (a per-flight partner-seat constraint), not in group
+splits, portal options or controller changes. Groups left stranded are labelled `partner refused: <carriers>`.
+
+**2. Reciprocity ledger.** `RunOptions.interline_ledger` holds seats owed from earlier disruptions
+(`{"UA->AA": 40}`: UA owes AA 40 seats). The coordinator adds this run's booked partner seats on top and nets each
+pair (`ledger()`, `debts()`); each airline is sent only its own net debts. An airline that owes seats must open that
+many to partners across one call's offers, at normal prices, whatever its policy. The exchange holds the ledger, so
+it checks the total itself and rejects an offer set that breaks it (`OFFER_REJECTED`, "breaks reciprocity",
+counted in `offers_breaking_reciprocity`), without ever seeing inventory. The final ledger is in `RUN_FINISHED` and
+on every benchmark row.
+
+**3. A refusal is not final (second chance).** A group stranded by a refusal is renegotiated through the normal
+protocol (`RENEGOTIATION`) once a refusing airline becomes more open: it now owes partners seats (for example after
+the controller approves its own passengers' partner seats), or it changes its policy. A group is retried only when
+something changed, so a refusal never loops. Live runs: `POST /api/runs/{id}/airlines/{carrier}/policy`; CLI:
+`simulate --then-policy UA=accept`.
+
+**Why airlines should give partner passengers priority.**
+
+- *Money now:* a partner pays a transfer price above the seat's value to the airline. `partner_surplus`
+  (`evaluation/economics.py`) is that margin; refusing sets it to 0.
+- *Seats later:* under the ledger, seats taken from partners are owed back in the airline's own next disruption.
+- *Real practice:* Delta ended its interline agreement with American in 2015, citing the imbalance of IROPS
+  passengers transferred, which is what the ledger addresses. IATA Resolution 735d governs involuntary rerouting
+  between carriers, and the accepting carrier is paid through interline settlement. The US DOT customer-service
+  dashboard lists the airlines that commit to rebook on other carriers at no cost.
+- *Learning experiment* (`evaluation/learn_policy.py`, `python main.py learn-policy`): each airline picks its policy
+  per hub-wide disruption with an epsilon-greedy bandit (exploration 0.4 falling to 0.05) and learns only from its
+  own money: partner surplus, minus transfer prices it paid, minus a care cost of 400 per own passenger stranded.
+  It runs with and without the ledger, offline only; recovery itself stays deterministic. The stored result is
+  **inconclusive**: without the ledger AA learned `refuse`, UA `own_first` and WN `accept`; with the ledger all three
+  learned `refuse`, which under the ledger behaves like strict tit-for-tat (give exactly what is owed). The
+  `accept` arm was tried only 3 to 4 times for some airlines, so the estimates are noisy. Treat it as a tool for
+  testing policies, not as evidence.
+
+**Results** (`python main.py refusal --seeds 5`, stored in `runs/refusal.json`; federated system, a simulated
+controller approves escalated plans, 5 seeds):
+
+| Case | Variant | Recovered % | Stranded by refusal | Partner surplus |
+|---|---|---|---|---|
+| 250 passengers, high load | all accept | 73.2 | 0 | 27,517 |
+| 250 passengers, high load | UA own_first | 68.6 | 78.6 | 23,463 |
+| 250 passengers, high load | UA refuses | 39.6 | 151.0 | 0 |
+| 250 passengers, high load | UA refuses, owes AA 40 | 56.7 | 108.2 | 10,416 |
+| 3 airlines hit, high load | all accept | 94.2 | 0 | 35,239 |
+| 3 airlines hit, high load | UA own_first | 94.3 | 7.4 | 16,629 |
+| 3 airlines hit, high load | UA refuses | 94.3 | 7.4 | 16,629 |
+| 3 airlines hit, high load | UA refuses, owes AA 40 | 94.2 | 8.0 | 30,543 |
+
+Hard-constraint violations were 0 in every run. When UA refuses, recovery at 250 passengers falls from 73.2% to
+39.6%; a 40-seat debt to AA wins back 17 points. When three airlines are hit at once, each carrier has its own
+passengers to carry, so a refusal costs little recovery but halves partner surplus. Second chance on seed 42 (90
+passengers, high load, 2 cancellations, UA refuses, then accepts): 7 refused groups renegotiated, 10 of 10 passengers
+rescued, recovered 57.78% → 68.89%.
+
+**Metrics** (all 0 by default): `partner_seats_withheld`, `passengers_blocked_by_refusal` (groups a refusal touched
+at least once; it counts almost every group when one airline refuses, so quote `passengers_stranded_by_refusal`
+instead), `passengers_stranded_by_refusal`, `offers_breaking_reciprocity`, `passengers_second_chance`,
+`passengers_rescued_second_chance`.
+
+**Interfaces:** `simulate --airline-policy UA=refuse,WN=own_first --ledger "UA->AA=40" --then-policy UA=accept`;
+`airline_policies` and `interline_ledger` in `POST /api/runs` (a malformed ledger gives 400); the dashboard replay
+narrates `PARTNER_REFUSAL` and `RENEGOTIATION`. With default settings every metric and every assignment is
+identical to before this work (checked on seed 42, seed 42 high load, seed 3 with three airlines hit, and seed 7
+with 250 passengers at high load).
+
 ## Agents
 
 | Agent | Module | Private state | Decides |
 |---|---|---|---|
-| Airline Inventory Agent (one per carrier) | `agents/airline.py` | Seat inventory, cost model, commercial rules | Which requests to accept and at what simulated transfer price |
+| Airline Inventory Agent (one per carrier) | `agents/airline.py` | Seat inventory, cost model, commercial rules, partner policy, seats owed to partners | Which requests to accept, how many seats other carriers' passengers may use, and at what simulated transfer price |
 | Passenger Coalition Agent (one per PNR) | `agents/passenger.py` | Party size, deadline, accessibility, keep-together, refund preference, delay cost | Accepts or rejects offers by passenger benefit |
 | Airport and Connection Agent | `agents/airport.py` | Minimum connection times, curfews, closures | Whether a connection is valid |
 | Recovery Exchange Coordinator | `agents/coordinator.py` | None (protocol only) | Runs rounds, ranks plans by J(R), issues holds, escalates |
@@ -272,7 +403,7 @@ deadlines, curfews, assisted-travel and overnight rules, refunds), and is scored
   delay; a failed airline; strict and flexible passengers (strict passengers now also want direct flights only; the
   stored `prefs_strict` results predate that); a hub-wide disruption of 3 carriers (`hub_3`, 270
   passengers); market sales during the negotiation (`market_sales`, `market_sales_high`); a 30-minute outage
-  (`outage_30`, `outage_30_high`).
+  (`outage_30`, `outage_30_high`); unexpected weather cancelling 90% of the hub's departures (`weather_90`).
 - Scale (`--scale`, not in the default matrix): 1000 passengers at normal and high load, and a hub-wide disruption
   with 300 passengers per cancelled flight.
 - Information: the information sweep at 90 passengers and high load, next to FlightRescue and the oracle.
@@ -378,7 +509,7 @@ carriers on the route. Raw files are large, so each loader streams them once int
 |---|---|---|
 | GET | `/api/health` | Health check |
 | GET | `/api/weights/presets` | Objective weight presets |
-| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, hub-wide cancellations, seat loss, failed airline or passengers, message loss and delay, outage, market sales, priority, economy caps, matching, reserve release, vouchers, group splitting, data source, weights) |
+| POST | `/api/runs` | Start a run (seed, passengers, high load, cancellations, hub-wide cancellations, seat loss, late first legs, failed airline or passengers, message loss and delay, outage, market sales, priority, economy caps, matching, max connections, safe connections, max layover, reserve release, demand feedback, vouchers, group splitting, data source, weights, weather, airline partner policies, interline ledger) |
 | GET | `/api/runs` | Run history (from the database) |
 | GET | `/api/runs/{id}` | Status, metrics and assignments (live, or from the database) |
 | DELETE | `/api/runs/{id}` | Delete a stored run |
@@ -386,6 +517,7 @@ carriers on the route. Raw files are large, so each loader streams them once int
 | GET | `/api/runs/{id}/approvals` | Human approval queue |
 | POST | `/api/runs/{id}/approvals/{approval_id}` | Approve or reject |
 | POST | `/api/runs/{id}/approvals/{approval_id}/modify` | Replace the proposed plan with the controller's own flights (checked and committed, or refused with the reason) |
+| POST | `/api/runs/{id}/airlines/{carrier}/policy` | An airline changes its partner policy after the run (`{"policy": "accept"}`); groups it refused are renegotiated at once and the result says how many were rescued |
 | GET | `/api/runs/{id}/trace` | Download the run's full message log as JSON Lines |
 | GET | `/api/benchmark` | Quick benchmark over a few seeds (stored) |
 | GET | `/api/benchmark/latest` | Most recent stored benchmark: rows, a summary for the default scenario, a summary per scenario, and paired comparisons with p-values |
@@ -436,6 +568,13 @@ its chatbot, with their tests.
 - Only synthetic identifiers are used. No names, contact details, passport numbers or payment data.
 - No credentials are committed; secrets are read from `.env` only.
 - Message delay and loss are simulated (logical time, seeded), not measured on a real network.
+- Weather mode: the cancelled share, the next-day load (80%), the clearing time and the recovery flights (one
+  180-seat flight per carrier) are assumptions. Central baselines plan once and never see the recovery flights.
+- Partner refusal: seats opened to repay a debt to one partner can be used by any partner's passengers (one shared
+  pool per offer). An airline could dodge reciprocity by offering fewer seats in total; the exchange cannot see
+  inventory, so an audit at settlement would be needed. "Partner refused" means the group was refused at least once;
+  it might have been stranded anyway. Central baselines ignore partner policies. The learning experiment is
+  inconclusive (see "Airline partner refusal").
 - Economy interline caps and the accessibility connection buffer are simple modelling assumptions, not
   airline rules. Curfews are enforced only once an airport has one set.
 - A passenger agent that never answers leaves its group stranded; there is no fallback contact channel.
