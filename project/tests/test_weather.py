@@ -2,9 +2,13 @@
 
 import pytest
 
+from flightrescue.agents import AirlineInventoryAgent, PassengerCoalitionAgent, RecoveryExchangeCoordinator
 from flightrescue.agents.airport import AirportConnectionAgent
 from flightrescue.bus import EventBus
+from flightrescue.config import ObjectiveWeights, ProtocolConfig
 from flightrescue.data.generator import add_next_day_schedule, generate_scenario
+from flightrescue.holds import HoldStore
+from flightrescue.human import ApprovalQueue
 from flightrescue.messages import MessageType
 from flightrescue.models import Flight, Itinerary, PassengerGroup
 from flightrescue.simulation import RunOptions, Simulation
@@ -74,3 +78,49 @@ def test_default_run_has_no_weather():
     sim = Simulation(RunOptions(seed=3, write_trace=False))
     assert not sim.weather and "weather" not in sim.scenario.meta
     assert not any(fid.endswith("D2") for fid in sim.scenario.flights)
+
+
+def _scarce_exchange(matching):
+    """One alternative flight with 3 free seats, wanted by an assisted group of 2 and a group of 3."""
+    bus = EventBus("triage")
+    flights = {
+        "AA100": Flight("AA100", "AA", "ORD", "SFO", 480, 750, 180, 180, cancelled=True),
+        "AA201": Flight("AA201", "AA", "ORD", "SFO", 600, 870, 180, 177),
+    }
+    holds = HoldStore()
+    for f in flights.values():
+        holds.register_flight(f.flight_id, f.seats_free)
+    groups = [
+        PassengerGroup("ASSIST", 2, "ORD", "SFO", "AA100", 750, accessibility=True),
+        PassengerGroup("FAMILY", 3, "ORD", "SFO", "AA100", 750),
+    ]
+    airport = AirportConnectionAgent(bus, {})
+    airline = AirlineInventoryAgent("AA", bus, flights, holds, {"base_transfer_price": 200.0}, 45.0, negotiate=False)
+    coord = RecoveryExchangeCoordinator(
+        bus,
+        flights,
+        {"AA": airline},
+        {g.pnr: PassengerCoalitionAgent(g, bus, schedule=flights) for g in groups},
+        airport,
+        ConstraintVerifier(flights, {}, {}, curfews=airport.curfews),
+        holds,
+        ApprovalQueue(),
+        ObjectiveWeights(),
+        ProtocolConfig(matching=matching),
+        original_carrier="AA",
+    )
+    coord.recover(["ASSIST", "FAMILY"], not_before=480)
+    return {p: a.status for p, a in coord.assignments.items()}
+
+
+def test_triage_gives_scarce_seats_to_assisted_travellers_first():
+    triage = _scarce_exchange("greedy")
+    # only one of the two groups fits: the assisted group is served first, although the other group is larger
+    assert triage["ASSIST"] == "rebooked" and triage["FAMILY"] != "rebooked"
+
+
+def test_weather_mode_switches_to_triage_matching(weather_run):
+    assert weather_run.opts.protocol.matching == "greedy"
+    started = next(e for e in weather_run.bus.events_since(0) if e.type == MessageType.RUN_STARTED)
+    assert started.payload["weather"]["matching"] == "greedy"
+    assert ProtocolConfig().matching == "optimal"  # the shared default is not touched

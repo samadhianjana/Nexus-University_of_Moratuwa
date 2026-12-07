@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import uuid
 from collections import Counter
@@ -81,6 +82,9 @@ class Simulation:
                 self.scenario, opts.weather_cancel_share, tuple(opts.weather_window), opts.weather_passengers_per_flight
             )
             apply_preferences(self.scenario, opts.preferences)  # the new groups get the same preference profile
+            # Triage: when capacity collapses, seats go strictly in the coordinator's priority order (assisted
+            # travellers, then hard deadlines, then larger groups) instead of the assignment that serves the most.
+            opts.protocol = dataclasses.replace(opts.protocol, matching="greedy")
         trace = RUNS_DIR / f"{self.run_id}.jsonl" if opts.write_trace else None
         if db is not None:
             options = {k: v for k, v in asdict(opts).items() if k not in ("seed", "passengers", "write_trace")}
@@ -275,13 +279,14 @@ class Simulation:
 
     def _run(self) -> dict:
         sc = self.scenario
-        self.bus.publish(
-            Message(
-                type=MessageType.RUN_STARTED,
-                sender="simulator",
-                payload={"seed": sc.seed, "passengers": self.opts.passengers, "groups": len(sc.groups), "simulated": True},
-            )
-        )
+        payload = {"seed": sc.seed, "passengers": self.opts.passengers, "groups": len(sc.groups), "simulated": True}
+        if self.weather:
+            payload["weather"] = {
+                **sc.meta["weather"],
+                "matching": self.opts.protocol.matching,
+                "triage": "weather mode: seats go in priority order (assisted, then deadlines, then larger groups)",
+            }
+        self.bus.publish(Message(type=MessageType.RUN_STARTED, sender="simulator", payload=payload))
         for fid in disrupted_flights(sc):  # one flight, or several carriers' flights in a hub-wide disruption
             self.cancel_flight(fid, cause="weather" if self.weather else None)
         start = recovery_start(sc)
