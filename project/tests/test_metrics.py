@@ -51,6 +51,17 @@ def test_a_group_with_no_assignment_counts_as_stranded():
     assert m["passengers_stranded"] == 3 and m["recovered_pct"] == 0.0
 
 
+def test_waitlisted_passengers_are_counted_but_not_recovered():
+    groups = {"A": group("A", 2), "W": group("W", 3), "S": group("S", 1)}
+    a = {"A": rebooked("A", 60), "W": Assignment("W", "waitlisted"), "S": Assignment("S", "stranded")}
+    m = compute_metrics(groups, a, [], 0)
+    assert (m["passengers_waitlisted"], m["passengers_stranded"], m["passengers_recovered"]) == (3, 1, 2)
+    assert m["class_stranded_gap"] == 0.0  # one class only
+    two = {**groups, "E": replace(group("E", 1), priority_class="elite")}
+    # waitlisted passengers count like stranded ones for fairness: 4 of 6 standard passengers have no seat yet
+    assert compute_metrics(two, {**a, "E": rebooked("E", 30)}, [], 0)["class_stranded_gap"] == round(4 / 6, 4)
+
+
 def test_violations_are_counted_and_an_empty_run_does_not_divide_by_zero():
     m = compute_metrics({"A": group("A", 1)}, {"A": rebooked("A", 0)}, violations=["x", "y"], messages=0)
     assert m["hard_constraint_violations"] == 2 and m["recovered_pct"] == 100.0
@@ -113,7 +124,7 @@ def test_the_metric_keys_are_stable():
         "passengers_pending_approval", "passengers_stranded", "passengers_delayed_3h_plus", "mean_delay_minutes",
         "median_delay_minutes", "p95_delay_minutes", "total_delay_minutes", "total_cost", "connections", "delay_gini",
         "class_delay_gap", "class_stranded_gap", "groups_split", "accessibility_violations",
-        "hard_constraint_violations", "messages_exchanged",
+        "hard_constraint_violations", "messages_exchanged", "passengers_waitlisted",
     }  # fmt: skip
 
 

@@ -112,4 +112,6 @@ def compute_metrics(
         "accessibility_violations": accessibility,  # assisted passengers on an itinerary unsuitable for them
         "hard_constraint_violations": len(violations),
         "messages_exchanged": messages,
+        # No seat yet after mass cancellations (weather mode): waiting for new capacity; not recovered
+        "passengers_waitlisted": by_status.get("waitlisted", 0),
     }

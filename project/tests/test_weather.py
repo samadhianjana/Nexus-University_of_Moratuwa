@@ -69,8 +69,12 @@ def test_weather_cancels_most_hub_departures_and_every_passenger_has_an_outcome(
     assert all(e.payload.get("cause") == "weather" for e in notices)
     assert any(p.startswith("W") for p in sim.scenario.groups)  # passengers of the extra cancelled nonstops
     m = sim.metrics
-    counted = sum(m[k] for k in ("passengers_rebooked", "passengers_refund", "passengers_pending_approval", "passengers_stranded"))
+    outcomes = ("rebooked", "refund", "pending_approval", "waitlisted", "stranded")
+    counted = sum(m[f"passengers_{k}"] for k in outcomes)
     assert counted == m["passengers_total"] == sum(g.size for g in sim.scenario.groups.values())
+    assert all(a.status in outcomes for a in sim.coordinator.assignments.values())
+    # nobody is silently stranded: only a passenger agent nobody can reach
+    assert all(a.note == "passenger agent unreachable" for a in sim.coordinator.assignments.values() if a.status == "stranded")
     assert m["hard_constraint_violations"] == 0
 
 
@@ -80,7 +84,7 @@ def test_default_run_has_no_weather():
     assert not any(fid.endswith("D2") for fid in sim.scenario.flights)
 
 
-def _scarce_exchange(matching):
+def _scarce_exchange(matching, waitlist=False, unreachable=()):
     """One alternative flight with 3 free seats, wanted by an assisted group of 2 and a group of 3."""
     bus = EventBus("triage")
     flights = {
@@ -95,12 +99,15 @@ def _scarce_exchange(matching):
         PassengerGroup("FAMILY", 3, "ORD", "SFO", "AA100", 750),
     ]
     airport = AirportConnectionAgent(bus, {})
+    agents = {g.pnr: PassengerCoalitionAgent(g, bus, schedule=flights) for g in groups}
+    for pnr in unreachable:
+        agents[pnr].failed = True
     airline = AirlineInventoryAgent("AA", bus, flights, holds, {"base_transfer_price": 200.0}, 45.0, negotiate=False)
     coord = RecoveryExchangeCoordinator(
         bus,
         flights,
         {"AA": airline},
-        {g.pnr: PassengerCoalitionAgent(g, bus, schedule=flights) for g in groups},
+        agents,
         airport,
         ConstraintVerifier(flights, {}, {}, curfews=airport.curfews),
         holds,
@@ -109,14 +116,24 @@ def _scarce_exchange(matching):
         ProtocolConfig(matching=matching),
         original_carrier="AA",
     )
-    coord.recover(["ASSIST", "FAMILY"], not_before=480)
-    return {p: a.status for p, a in coord.assignments.items()}
+    coord.recover(["ASSIST", "FAMILY"], not_before=480, waitlist=waitlist)
+    return {p: a.status for p, a in coord.assignments.items()}, bus
 
 
 def test_triage_gives_scarce_seats_to_assisted_travellers_first():
-    triage = _scarce_exchange("greedy")
+    triage, _ = _scarce_exchange("greedy")
     # only one of the two groups fits: the assisted group is served first, although the other group is larger
     assert triage["ASSIST"] == "rebooked" and triage["FAMILY"] != "rebooked"
+
+
+def test_unplaced_groups_are_waitlisted_and_told_unless_unreachable():
+    statuses, bus = _scarce_exchange("greedy", waitlist=True)
+    assert statuses == {"ASSIST": "rebooked", "FAMILY": "waitlisted"}
+    told = [e.payload["pnr"] for e in bus.events_since(0) if e.type == MessageType.WAITLISTED]
+    assert told == ["FAMILY"]
+    statuses, _ = _scarce_exchange("greedy", waitlist=True, unreachable=["FAMILY"])
+    assert statuses["FAMILY"] == "stranded"  # nobody can tell this group, so it is not put on the waitlist
+    assert _scarce_exchange("greedy")[0]["FAMILY"] == "stranded"  # without the waitlist: as before
 
 
 def test_weather_mode_switches_to_triage_matching(weather_run):
@@ -124,3 +141,9 @@ def test_weather_mode_switches_to_triage_matching(weather_run):
     started = next(e for e in weather_run.bus.events_since(0) if e.type == MessageType.RUN_STARTED)
     assert started.payload["weather"]["matching"] == "greedy"
     assert ProtocolConfig().matching == "optimal"  # the shared default is not touched
+
+
+def test_portal_explains_the_waitlist():
+    from portal.brand import STATUS_TEXT
+
+    assert STATUS_TEXT["waitlisted"].startswith("On the waitlist") and "refund" in STATUS_TEXT["waitlisted"]

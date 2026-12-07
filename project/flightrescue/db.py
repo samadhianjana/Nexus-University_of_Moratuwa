@@ -41,7 +41,7 @@ MIGRATIONS: list[str] = [
     CREATE TABLE assignments (
         run_id         TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
         pnr            TEXT NOT NULL,
-        status         TEXT NOT NULL,            -- rebooked | refund | stranded | pending_approval
+        status         TEXT NOT NULL,            -- rebooked | refund | stranded | pending_approval | waitlisted
         party_size     INTEGER,
         delay_minutes  INTEGER NOT NULL DEFAULT 0,
         flight_ids     TEXT,                     -- JSON list

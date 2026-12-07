@@ -80,7 +80,7 @@ class Assignment:
     """Outcome for one passenger group after recovery."""
 
     pnr: str
-    status: str  # "rebooked" | "refund" | "stranded" | "pending_approval"
+    status: str  # "rebooked" | "refund" | "stranded" | "pending_approval" | "waitlisted"
     itinerary: Itinerary | None = None
     delay_minutes: int = 0
     note: str = ""

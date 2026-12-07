@@ -84,7 +84,10 @@ class RecoveryExchangeCoordinator(Agent):
 
     # ------------------------------------------------------------------ protocol
 
-    def recover(self, pnrs: list[str], not_before: int) -> None:
+    def recover(self, pnrs: list[str], not_before: int, waitlist: bool = False) -> None:
+        """Run negotiation rounds for these groups. Groups still unplaced at the end are stranded or, with
+        `waitlist` (capacity collapsed, more is expected later), waitlisted; an unreachable passenger agent is
+        always stranded, since nobody can be told."""
         unresolved = list(pnrs)
         self._not_before = not_before
         for round_no in range(1, self.protocol.max_rounds + 1):
@@ -100,8 +103,19 @@ class RecoveryExchangeCoordinator(Agent):
                 break
         for pnr in unresolved:
             unreachable = f"passenger:{pnr}" in self._suspected
+            if waitlist and not unreachable:
+                self._waitlist(pnr)
+                continue
             note = "passenger agent unreachable" if unreachable else "no feasible offer within round limit"
             self.assignments[pnr] = Assignment(pnr, "stranded", note=note)
+
+    WAITLIST_NOTE = "no seats yet: waiting for capacity after the weather"
+
+    def _waitlist(self, pnr: str) -> None:
+        """No seat fits yet: the group keeps its place in the queue and is told so (a refund is still offered)."""
+        self.assignments[pnr] = Assignment(pnr, "waitlisted", note=self.WAITLIST_NOTE)
+        size = self.passengers[pnr].group.size
+        self.send(MessageType.WAITLISTED, {"pnr": pnr, "size": size, "reason": self.WAITLIST_NOTE, "refund_offered": True})
 
     def _run_round(self, round_no: int, pnrs: list[str], not_before: int) -> bool:
         graph = build_flight_graph(self.flights.values())

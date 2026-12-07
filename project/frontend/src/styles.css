@@ -268,6 +268,7 @@ input:disabled, select:disabled { background: var(--surface-alt); color: var(--t
 .bar .refund, .legend i.refund { background: #7dd3fc; }
 .bar .pending, .legend i.pending { background: var(--human); }
 .bar .stranded, .legend i.stranded { background: var(--coral-600); }
+.bar .waitlisted, .legend i.waitlisted { background: #fbbf24; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
 .section-head .title { display: flex; align-items: center; gap: var(--s2); }
 .section-head .title svg { color: var(--sky-600); }

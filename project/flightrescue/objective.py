@@ -44,7 +44,7 @@ def class_fairness(groups: dict[str, PassengerGroup], assignments: dict[str, Ass
             continue  # refunds chose not to travel
         t = totals[g.priority_class]
         t["passengers"] += g.size
-        if a.status == "stranded":
+        if a.status in ("stranded", "waitlisted"):  # a waitlisted passenger has no seat yet either
             t["stranded"] += g.size
             t["delay"] += worst * g.size
         else:

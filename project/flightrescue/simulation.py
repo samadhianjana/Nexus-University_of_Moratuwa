@@ -292,7 +292,7 @@ class Simulation:
         start = recovery_start(sc)
         if self.opts.outage_minutes > 0:
             start += self._outage()
-        self.coordinator.recover(list(sc.groups), not_before=start)
+        self.coordinator.recover(list(sc.groups), not_before=start, waitlist=self.weather)
 
         for _ in range(max(self.opts.cancellations, 2 if self.opts.second_disruption else 1) - 1):
             used = Counter(
@@ -305,7 +305,7 @@ class Simulation:
                 break
             affected = self.cancel_flight(used.most_common(1)[0][0])
             self.coordinator.invalidate(affected)
-            self.coordinator.recover(affected, not_before=start)
+            self.coordinator.recover(affected, not_before=start, waitlist=self.weather)
 
         self.metrics = self._compute_metrics()
         self.bus.publish(Message(type=MessageType.RUN_FINISHED, sender="simulator", payload=self.metrics))
