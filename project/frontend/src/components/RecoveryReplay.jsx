@@ -705,7 +705,7 @@ function Details({ follow, focus, st, events, pos, onJump }) {
           <b>{follow}</b>
           <span>
             {g ? `${g.size} passengers · ${PAX_STATUS[g.status].label}` : "no messages yet"}
-            {g?.flights?.length ? ` · ${g.flights.join(" → ")}` : ""}
+            {g?.flights?.length ? ` · ${g.flights.join(" → ")} (${g.flights.length > 1 ? "1 stop" : "direct"})` : ""}
           </span>
         </div>
         <Story items={story.slice(-14)} events={events} onJump={onJump} />
