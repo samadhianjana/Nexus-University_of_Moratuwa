@@ -30,6 +30,11 @@
   connection time for passengers needing assistance.
 - Configurable seat-priority order and optional volume and price caps for "economy" interline partners.
 - Dashboard: live event stream, objective weight presets, human approval queue, benchmark page.
+- Passenger portal (`project/portal`): a fictional airline website, Nexus Air, run as a separate service. Passengers
+  retrieve their booking, see verified alternatives, switch flights or request a refund, by buttons or through a
+  chatbot with optional voice. It calls only the exchange's passenger API (below); changes go through fresh
+  airline offers, the passenger agent's own filter, an atomic hold, the verifier and, above the cost threshold,
+  the controller. Bookings and refunds need the passenger's confirmation.
 
 ## Agents
 
@@ -306,6 +311,12 @@ carriers on the route. Raw files are large, so each loader streams them once int
 | GET | `/api/runs/{id}/trace` | Download the run's full message log as JSON Lines |
 | GET | `/api/benchmark` | Quick benchmark over a few seeds (stored) |
 | GET | `/api/benchmark/latest` | Most recent stored benchmark: rows, a summary for the default scenario, a summary per scenario, and paired comparisons with p-values |
+| GET | `/api/runs/{id}/passengers` | Bookings of a live run (portal demo panel) |
+| GET | `/api/runs/{id}/passengers/{pnr}` | One booking: cancelled flight, current plan, stated needs |
+| POST | `/api/runs/{id}/passengers/{pnr}/preferences` | Passenger states needs (arrival deadline, assistance, keep together, overnight) |
+| GET | `/api/runs/{id}/passengers/{pnr}/options` | Fresh airline offers, filtered by the passenger agent and the verifier (up to 6) |
+| POST | `/api/runs/{id}/passengers/{pnr}/choose` | Switch to an option: hold, verify, commit (or the controller above the threshold) |
+| POST | `/api/runs/{id}/passengers/{pnr}/refund` | Take a refund; held or booked seats go back to the airlines |
 
 ## Third-party libraries, data and AI tools
 
@@ -317,7 +328,7 @@ All third-party resources used in the project are listed here, as the submission
 
 **Data:** BTS On-Time Performance, BTS Origin and Destination Survey (DB1BMarket), OurAirports open data. Public US government and open data; no personal data. Raw files are not committed.
 
-**AI models and services:** none in the running system. The single-agent baseline is a deterministic planner, not a language model.
+**AI models and services:** the exchange and its agents use none; the single-agent baseline is a deterministic planner, not a language model. The passenger portal's chatbot (`project/portal`) calls a language model through OpenRouter, by default Anthropic Claude Haiku 5.5 (`anthropic/claude-haiku-5.5`, set with `PORTAL_LLM_MODEL`), only to talk with the passenger and choose among its tools. It never decides feasibility: every change goes through the exchange's hold, verifier and controller, and bookings need the passenger's confirmation. The key is read from `OPENROUTER_API_KEY` in `project/.env` and never committed; without it the chat runs in guided mode with no model.
 
 **AI coding assistants:** Claude Code (Anthropic) was used to draft the proposal formatting and the initial project boilerplate, and to help write the protocol resilience features (timeouts, retries, seat loss, controller modify) and their tests, and to help write the agent decision logic (airline CP-SAT model,
 passenger utility and group splitting, airport constraints, class fairness, policy rules, ablation switches)
@@ -326,7 +337,8 @@ runner, the report plots, the real-data loaders and the dashboard changes, with 
 optimal round matching, reserve release under scarcity, public-view baselines with passenger confirmation and the
 inventory-revealed metric, the hub-wide disruption and airlines-alone baseline, market sales and outages,
 overnight compensation, group splitting in the coordinator, airline economics, the verifier ablation and the
-scale scenarios, with their tests.
+scale scenarios, with their tests, and to write the passenger self-service API and the Nexus Air portal with
+its chatbot, with their tests.
 
 ## Limitations and ethics
 

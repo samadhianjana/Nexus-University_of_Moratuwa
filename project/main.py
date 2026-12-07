@@ -2,6 +2,7 @@
 
 Usage:
     python main.py serve                    # start the API (and built dashboard) on :8000
+    python main.py portal                   # start the Nexus Air passenger portal on :8100 (needs `serve`)
     python main.py simulate --seed 42       # run one scenario in the terminal
     python main.py benchmark --seeds 30     # run the benchmark and store results in runs/
     python main.py benchmark --matrix --ablations --seeds 30   # full scenario matrix with ablations
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +29,18 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
     uvicorn.run(
         "flightrescue.api.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        app_dir=str(Path(__file__).resolve().parent),
+    )
+
+
+def cmd_portal(args: argparse.Namespace) -> None:
+    import uvicorn
+
+    uvicorn.run(
+        "portal.server:app",
         host=args.host,
         port=args.port,
         reload=args.reload,
@@ -139,6 +153,12 @@ def main() -> None:
     s.add_argument("--port", type=int, default=settings.port)
     s.add_argument("--reload", action="store_true")
     s.set_defaults(func=cmd_serve)
+
+    po = sub.add_parser("portal", help="start the Nexus Air passenger portal (a separate service; needs `serve`)")
+    po.add_argument("--host", default=os.getenv("PORTAL_HOST", "127.0.0.1"))
+    po.add_argument("--port", type=int, default=int(os.getenv("PORTAL_PORT", "8100")))
+    po.add_argument("--reload", action="store_true")
+    po.set_defaults(func=cmd_portal)
 
     r = sub.add_parser("simulate", help="run one scenario")
     r.add_argument("--seed", type=int, default=42)

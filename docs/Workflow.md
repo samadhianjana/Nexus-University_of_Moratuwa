@@ -66,3 +66,4 @@
 - [ ] Integrate Anas, Randeepa and Ifadha branches; clean-environment test
 - [x] Benchmark matrix, ablations, paired bootstrap intervals, permutation tests, report tables and figures, dashboard views
 - [ ] Run the full benchmark (30 seeds) and write the results section; review the assumptions listed in `docs/PROJECT_DETAILS.md`
+- [x] Passenger self-service API and the Nexus Air portal with a rebooking chatbot (OpenRouter model or guided mode), voice input (branch `feature/nexus-air-portal`)
