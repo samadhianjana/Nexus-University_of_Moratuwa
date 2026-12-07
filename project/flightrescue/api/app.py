@@ -57,6 +57,7 @@ class RunRequest(BaseModel):
     background_sales_per_minute: float = Field(0.0, ge=0.0, le=0.05)  # other customers buying seats meanwhile
     matching: Literal["optimal", "greedy"] = "optimal"
     reserve_release: bool = True
+    demand_feedback: bool = False
     vouchers: bool = True
     group_splitting: bool = True
     weights_preset: str = "passenger_first"
@@ -131,6 +132,7 @@ def start_run(req: RunRequest) -> dict:
                     background_sales_per_minute=req.background_sales_per_minute,
                     matching=req.matching,
                     reserve_release=req.reserve_release,
+                    demand_feedback=req.demand_feedback,
                     vouchers=req.vouchers,
                     group_splitting=req.group_splitting,
                 ),

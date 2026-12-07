@@ -65,6 +65,20 @@ OR-Tools CP-SAT model built only from the carrier's private data:
   and the airline may add seats from its private reserve at `RESERVE_PREMIUM` (1.6×) its base price. The offer
   carries the average price per seat. The exchange never learns the reserve; the airline decides whether to sell.
   `ProtocolConfig.reserve_release = False` turns this off.
+- Demand feedback (`ProtocolConfig.demand_feedback`, off by default): from round 2 the exchange sends each airline
+  a private `DEMAND_REPORT` on its own flights only: seats offered and taken last round, and seats still wanted by
+  unserved groups. Those come from the groups' bids and from the unoffered itineraries each passenger agent says
+  it would accept (`also_wanted` in its bid; only "acceptable or not" leaves the agent). The airline then applies
+  scarcity flight by flight instead of everywhere. A flight is "hot" if more seats are wanted than last round's
+  offer has left: the scarcity rules above apply. It is "covered" if the leftover offer is enough: same rules, but
+  never more seats than last round. It is "cold" if nobody took the offer and nobody is waiting: no more seats than
+  last time, at the lowest price level. With `demand_feedback = False` the airline hears only the blanket "seats
+  are scarce" from round 2, as before.
+- Offer contract: every offer passes the airline's own guard before it leaves (never more seats than are free or
+  were asked for, never a price outside the airline's band) and the exchange's check when it arrives (own and
+  requested flight, not cancelled, seats within the request, a valid price and hold time, no older version). An
+  offer that fails is dropped with an `OFFER_REJECTED` message to that airline. Runs report `offers_guarded` and
+  `offers_rejected`; both are 0 for the built-in airlines.
 - The offer is binding for the round: the coordinator never places more seats on a flight than its airline
   offered in that round (before 29 Nov it only checked each group against the offer, so several groups together
   could take more seats than were offered, including the airline's reserve).
@@ -151,8 +165,8 @@ after building a `Simulation` and before `run()`:
   federated system carries `rule_violations`, the delivered plans that break a hard rule when re-checked after the
   run (0 with the verifier on).
 
-Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `reserve_release`, `vouchers`,
-`group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
+Further switches in `ProtocolConfig`: `matching` ("optimal" or "greedy"), `reserve_release`, `demand_feedback`,
+`vouchers`, `group_splitting`. All are also fields of `POST /api/runs` and controls on the dashboard.
 
 ## Comparison systems and evaluation
 

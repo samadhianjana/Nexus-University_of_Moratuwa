@@ -29,6 +29,8 @@ class MessageType(str, Enum):
     AGENT_RECOVERED = "AGENT_RECOVERED"  # a suspected agent answered again
     SEAT_LOSS = "SEAT_LOSS"  # inventory shrank during negotiation (e.g. aircraft swap)
     PLAN_MODIFIED = "PLAN_MODIFIED"  # the controller replaced the proposed itinerary
+    DEMAND_REPORT = "DEMAND_REPORT"  # exchange -> one airline: how its own flights did last round
+    OFFER_REJECTED = "OFFER_REJECTED"  # the exchange refused an offer that breaks the offer contract
     PASSENGER_REQUEST = "PASSENGER_REQUEST"  # a passenger acted through self-service (airline portal or chatbot)
     RUN_STARTED = "RUN_STARTED"
     RUN_FINISHED = "RUN_FINISHED"

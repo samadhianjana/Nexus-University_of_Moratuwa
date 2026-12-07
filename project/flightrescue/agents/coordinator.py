@@ -70,6 +70,14 @@ class RecoveryExchangeCoordinator(Agent):
         self.voucher_asks: dict[str, dict[tuple[str, ...], float]] = {}  # pnr -> itinerary -> compensation asked
         self._not_before = 0  # earliest departure allowed in the current recovery
         self._suspected: set[str] = set()  # airline agents that stopped answering; probed once per round
+        # Demand feedback (ProtocolConfig.demand_feedback): what each group bid on and named as acceptable but
+        # unoffered last round, and how each offered flight did. Used only to build each airline's own report.
+        self._last_bids: dict[str, list[Itinerary]] = {}
+        self._wishes: dict[str, list[Itinerary]] = {}
+        self._last_offers: dict[str, tuple[int, int]] = {}  # flight -> (seats offered, seats taken) last round
+        self.demand_reports = 0  # demand reports sent
+        self.offers_rejected = 0  # offers refused for breaking the offer contract
+        self._offer_versions: dict[str, int] = {}  # newest offer version seen per airline
         # Hooks the simulator uses to inject events during negotiation.
         self.on_round_start: Callable[[int], None] | None = None
         self.on_round_end: Callable[[int], list[str]] | None = None  # returns PNRs whose plan was lost
@@ -113,12 +121,13 @@ class RecoveryExchangeCoordinator(Agent):
 
         self.send(MessageType.CALL_FOR_CAPACITY, {"round": round_no, "groups": len(pnrs), "flights": len(demand)})
 
+        reports = self._demand_reports(pnrs, round_no) if self.protocol.demand_feedback and round_no > 1 else {}
         offers: dict[str, Offer] = {}
         for airline in self.airlines.values():
             owned = {fid: n for fid, n in demand.items() if airline.owns(fid)}
             if not owned:
                 continue
-            for o in self._request_offers(airline, owned, round_no):
+            for o in self._request_offers(airline, owned, round_no, reports.get(airline.carrier)):
                 offers[o.flight_id] = o
         self._quotes.update(offers)
         self._offer_left = {fid: o.seats for fid, o in offers.items()}
@@ -153,9 +162,12 @@ class RecoveryExchangeCoordinator(Agent):
                 if all(f.flight_id in offers and offers[f.flight_id].seats >= 1 for f in legs)
                 and not all(offers[f.flight_id].seats >= agent.group.size for f in legs)
             ]
-            answered, ranked = self._call_agent(agent, lambda: agent.bid(its), round_no)
+            unoffered = self._unoffered(pnr, candidates[pnr], offers, its) if self.protocol.demand_feedback else None
+            answered, ranked = self._call_agent(agent, lambda: agent.bid(its, unoffered), round_no)
             if not answered:
                 continue  # unreachable passenger agent: no bid, no assignment this round
+            self._last_bids[pnr] = ranked  # every acceptable offered itinerary, not just the top few
+            self._wishes[pnr] = list(agent.last_also_wanted)
             bids[pnr] = ranked
             offered[pnr] = its
             if agent.active and agent.group.prefers_refund:  # passenger agents off: no preferences, no refunds
@@ -169,7 +181,82 @@ class RecoveryExchangeCoordinator(Agent):
         for pnr in self._priority_order(open_pnrs):
             if self._match(pnr, bids.get(pnr, []), not_before, preferred.get(pnr)):
                 progressed = True
+        self._last_offers = {fid: (o.seats, o.seats - self._offer_left.get(fid, 0)) for fid, o in offers.items()}
         return progressed or any(p in self.assignments for p in pnrs)
+
+    # ------------------------------------------------------------------ demand feedback
+
+    def _unoffered(self, pnr: str, candidates: list[list[Flight]], offers: dict[str, Offer], offered: list[Itinerary]) -> list[Itinerary]:
+        """The group's possible itineraries that no airline offered enough seats on this round. The passenger
+        agent says which of these it would accept; prices are unknown, and acceptance does not depend on them."""
+        size = self.passengers[pnr].group.size
+        taken = {tuple(it.flight_ids) for it in offered}
+        silent = {c for c, a in self.airlines.items() if a.agent_id in self._suspected}  # not answering: no use asking
+        return [
+            Itinerary(pnr=pnr, flight_ids=[f.flight_id for f in legs], arrival=legs[-1].arr, carriers=[f.carrier for f in legs])
+            for legs in candidates
+            if tuple(f.flight_id for f in legs) not in taken
+            and not any(f.carrier in silent for f in legs)
+            and not all(f.flight_id in offers and offers[f.flight_id].seats >= size for f in legs)
+        ]
+
+    def _demand_reports(self, pnrs: list[str], round_no: int) -> dict[str, dict[str, dict]]:
+        """One private report per airline, on its own flights only, built from public facts and what the groups
+        still unserved said: their bids and the unoffered itineraries they would accept. `unmet` counts the
+        seats those groups would take on a flight (a group counts once per flight). Sends DEMAND_REPORT."""
+        unmet: dict[str, int] = defaultdict(int)
+        for pnr in pnrs:
+            if pnr in self.assignments:
+                continue
+            wanted = self._last_bids.get(pnr, []) + self._wishes.get(pnr, [])
+            for fid in {f for it in wanted for f in it.flight_ids}:
+                unmet[fid] += self.passengers[pnr].group.size
+        reports: dict[str, dict[str, dict]] = defaultdict(dict)
+        for fid in sorted(set(self._last_offers) | set(unmet)):
+            f = self.flights.get(fid)
+            if f is None or f.cancelled:
+                continue
+            offered, taken = self._last_offers.get(fid, (0, 0))
+            reports[f.carrier][fid] = {"offered": offered, "taken": taken, "unmet": unmet.get(fid, 0)}
+        for carrier, report in sorted(reports.items()):
+            airline = self.airlines.get(carrier)
+            if airline is None:
+                continue
+            self.demand_reports += 1
+            self.send(
+                MessageType.DEMAND_REPORT,
+                {
+                    "round": round_no,
+                    "carrier": carrier,
+                    "short_flights": sum(1 for r in report.values() if r["unmet"] > 0),
+                    "unmet_seats": sum(r["unmet"] for r in report.values()),
+                    "unwanted_flights": sum(1 for r in report.values() if r["offered"] and not r["taken"] and not r["unmet"]),
+                    "flights": [{"flight_id": fid, **r} for fid, r in report.items()],
+                },
+                recipient=airline.agent_id,
+            )
+        return reports
+
+    def _offer_problem(self, airline: AirlineInventoryAgent, o: Offer, owned: dict[str, int]) -> str:
+        """Why an offer breaks the offer contract, or "" if it is fine. The exchange cannot see an airline's
+        inventory, so it checks what it can: the airline sells its own requested flights, in positive amounts
+        it asked for, at a sane price, with a hold time, and never goes back to an older offer version."""
+        if o.carrier != airline.carrier or not airline.owns(o.flight_id):
+            return "flight not operated by this airline"
+        if o.flight_id not in owned:
+            return "flight was not requested"
+        f = self.flights.get(o.flight_id)
+        if f is None or f.cancelled:
+            return "flight is cancelled"
+        if o.seats <= 0 or o.seats > owned[o.flight_id]:
+            return f"seats out of range (asked {owned[o.flight_id]}, offered {o.seats})"
+        if not (o.transfer_price > 0) or o.transfer_price != o.transfer_price:
+            return "invalid price"
+        if o.hold_seconds <= 0:
+            return "no hold time"
+        if o.version < self._offer_versions.get(airline.carrier, 0):
+            return "stale offer version"
+        return ""
 
     def _call_agent(self, agent: Agent, fn: Callable[[], Any], round_no: int) -> tuple[bool, Any]:
         """Send one request to an agent over the simulated network, with timeouts and retries.
@@ -209,15 +296,37 @@ class RecoveryExchangeCoordinator(Agent):
         )
         return False, None
 
-    def _request_offers(self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int) -> list[Offer]:
-        # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so it
-        # may release reserve seats at a premium (an airline-side decision; the exchange never sees the reserve).
-        scarce = self.protocol.reserve_release and round_no > 1
-        ok, offers = self._call_agent(airline, lambda: airline.respond_to_call(owned, scarce=scarce), round_no)
-        if ok:
-            for o in offers:
-                self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
-        return offers if ok else []
+    def _request_offers(
+        self, airline: AirlineInventoryAgent, owned: dict[str, int], round_no: int, report: dict[str, dict] | None = None
+    ) -> list[Offer]:
+        if self.protocol.demand_feedback and round_no > 1:
+            # The airline gets its own demand report and decides flight by flight where to release more seats
+            # (and reserve seats at a premium); the exchange never sees the reserve or the inventory.
+            report = {fid: r for fid, r in (report or {}).items() if fid in owned}
+            call = lambda: airline.respond_to_call(owned, feedback=report, allow_reserve=self.protocol.reserve_release)  # noqa: E731
+        else:
+            # From round 2, groups are still unserved after the first offers: tell the airline seats are scarce, so
+            # it may release reserve seats at a premium on every flight.
+            scarce = self.protocol.reserve_release and round_no > 1
+            call = lambda: airline.respond_to_call(owned, scarce=scarce)  # noqa: E731
+        ok, offers = self._call_agent(airline, call, round_no)
+        if not ok:
+            return []
+        accepted = []
+        for o in offers:
+            problem = self._offer_problem(airline, o, owned)
+            if problem:
+                self.offers_rejected += 1
+                self.send(
+                    MessageType.OFFER_REJECTED,
+                    {"carrier": o.carrier, "flight_id": o.flight_id, "offer_id": o.offer_id, "reason": problem},
+                    recipient=airline.agent_id,
+                )
+                continue
+            self._offer_versions[airline.carrier] = max(self._offer_versions.get(airline.carrier, 0), o.version)
+            self.seats_revealed[o.flight_id] = max(self.seats_revealed.get(o.flight_id, 0), o.seats)
+            accepted.append(o)
+        return accepted
 
     def _interline_ok(self, carrier: str, original: str | None = None) -> bool:
         """Only call for capacity from carriers the original carrier has an agreement with.
